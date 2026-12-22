@@ -1,0 +1,41 @@
+# Local checkout build. See README.md before preparing an AUR release.
+pkgname=grabbler
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='GTK4 file picker and XDG FileChooser backend'
+arch=('x86_64')
+license=('MIT')
+depends=('gtk4>=1:4.12' 'glib2' 'glibc' 'gcc-libs' 'pango' 'adwaita-icon-theme')
+optdepends=('xdg-desktop-portal: use Grabbler in other applications')
+makedepends=('cargo')
+options=('!lto' '!debug')
+
+_project() {
+  cd "$startdir/.."
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export RUSTUP_TOOLCHAIN=stable
+}
+
+prepare() {
+  _project
+  cargo fetch --locked
+}
+
+build() {
+  _project
+  cargo build --frozen --release
+}
+
+check() {
+  _project
+  cargo test --frozen --release
+}
+
+package() {
+  _project
+  install -Dm755 "$CARGO_TARGET_DIR/release/grabbler" "$pkgdir/usr/bin/grabbler"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/grabbler/LICENSE"
+  install -Dm644 data/grabbler.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 data/grabbler.portal -t "$pkgdir/usr/share/xdg-desktop-portal/portals"
+  install -Dm644 data/org.freedesktop.impl.portal.desktop.grabbler.service -t "$pkgdir/usr/share/dbus-1/services"
+}

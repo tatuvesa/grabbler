@@ -1,0 +1,72 @@
+# Grabbler
+
+A small Rust and GTK4 file picker for Linux. Use it as a keyboard shortcut, a command-line picker, or an opt-in XDG Desktop Portal backend. Your file manager stays in place.
+
+## Try it
+
+On Arch, install `base-devel`, `gtk4`, `adwaita-icon-theme` and a current stable Rust toolchain with Cargo. GTK 4.12 or newer is required. The portal integration also needs `xdg-desktop-portal`.
+
+```sh
+cargo build --release --locked
+./target/release/grabbler --copy
+```
+
+- **Copy mode** is what the desktop launcher runs. Select files and press Copy or Ctrl+Enter. Keep the window open until you paste if you have no clipboard manager. Drag an individual row to another app to share that file.
+- **CLI mode** prints one path per line, then exits. Try `grabbler -m ~/Downloads` for multiple files. Cancel returns status 1. The text format is unsuitable for names containing newlines.
+- **Recent** merges regular files directly inside the XDG Downloads, Pictures, Videos and Pictures/Screenshots folders, newest modification first. It skips missing locations and falls back to Home if none exist. There is no recursive index or persistent history in this view.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+F | Search names in this view |
+| Enter in search | Pick the first match |
+| Alt+Up | Parent directory |
+| Ctrl+H | Toggle hidden files |
+| Ctrl+Enter | Confirm the selection |
+| Esc | Close or cancel |
+
+Directory enumeration uses GTK's asynchronous DirectoryList. Sorting is incremental and the list recycles rows. Metadata still grows with directory size. To compare memory use on systems with heavy graphics drivers, try `GDK_DISABLE=gl,vulkan GSK_RENDERER=cairo grabbler --copy`.
+
+## Install locally on Arch
+
+From the checkout, run `cd arch && makepkg -si`. The package installs the binary, desktop entry, D-Bus service, portal descriptor and MIT license. It leaves portal preferences untouched. For a Hyprland shortcut, bind a free key to `exec, grabbler --copy`.
+
+## Opt into portal dialogs
+
+Only applications using the XDG FileChooser portal are affected. Install the package first. Keep your existing desktop backend for other interfaces.
+
+1. Find the active [portals.conf](https://flatpak.github.io/xdg-desktop-portal/docs/portals.conf.html). On Hyprland the user file is usually `~/.config/xdg-desktop-portal/hyprland-portals.conf`. GNOME and KDE normally use `gnome-portals.conf` and `kde-portals.conf`. Respect a custom XDG_CONFIG_HOME.
+2. Back up any existing user file. If creating one, copy the active configuration, including other overrides, from the generic user file or the desktop defaults in `/usr/share/xdg-desktop-portal/`. The first matching file wins.
+3. In its existing `[preferred]` section, add or replace this single entry.
+
+```ini
+org.freedesktop.impl.portal.FileChooser=grabbler
+```
+
+4. Log out and back in. Try an attachment in an app configured to use portals. To undo, restore the previous file or remove the override file you created and log in again. Do this before uninstalling.
+
+Grabbler handles ordinary OpenFile requests with its own UI, including filters and multi-select. Folder requests, SaveFile, SaveFiles and nonempty application choices use GTK's in-process chooser. Results are local file URIs. The backend stays running after activation. Wayland parent handles are supported where the compositor allows it. X11 parent positioning, remote locations, inline media conversion and image clipboard imports are outside this first version.
+
+## Checks
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+tests/portal.sh
+```
+
+The smoke test needs a standard Arch install of xdg-desktop-portal, python-gobject, xorg-server-xvfb, xorg-xauth, xdotool and dbus. It runs the public portal on a private session bus and X display with temporary files. Pass a binary path to test a release build. It doesn't test Flatpak document grants, real compositor parenting or browser settings.
+
+## Before publishing on the AUR
+
+The checked-in PKGBUILD builds from its parent directory for local development. For a public package:
+
+1. Publish the source, Cargo.lock and LICENSE, then tag a release matching Cargo.toml. Check the package name in the Arch repositories and AUR.
+2. Create a separate AUR packaging checkout. Add the maintainer, upstream URL, a versioned source archive and its SHA-256 checksum. Change the PKGBUILD's _project function to enter the extracted source tree under $srcdir instead of the local parent. Verify the archive layout.
+3. Test with Arch devtools in a clean chroot, run namcap, and verify install, portal selection and removal on real desktops. Generate metadata with `makepkg --printsrcinfo > .SRCINFO`.
+4. Register an AUR account, add an SSH public key and push the PKGBUILD and .SRCINFO to the AUR Git repository. Keep binaries and build directories out of that repository. See the [AUR submission guidelines](https://wiki.archlinux.org/title/AUR_submission_guidelines).
+
+## License
+
+MIT. Keep the copyright and permission notice with copies or substantial portions of the software.

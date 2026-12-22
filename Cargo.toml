@@ -1,0 +1,17 @@
+[package]
+name = "grabbler"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A GTK4 file picker and XDG FileChooser backend for Linux"
+
+[dependencies]
+gdk4-wayland = { version = "0.11", default-features = false }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev]
+debug = 0

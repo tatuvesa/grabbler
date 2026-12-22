@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Grabbler
+Comment=Find recent files to copy or drag into another app
+Exec=grabbler --copy
+Icon=document-open-recent-symbolic
+Terminal=false
+Categories=GTK;Utility;
+Keywords=picker;recent;files;clipboard;

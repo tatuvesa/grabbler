@@ -1,0 +1,584 @@
+use crate::{Finish, Request, Selection};
+use glib::{UserDirectory as Dir, clone};
+use gtk::{
+    Orientation::{Horizontal, Vertical},
+    gdk, gio, glib,
+    prelude::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
+
+pub fn style() {
+    let css = gtk::CssProvider::new();
+    css.load_from_string(include_str!("style.css"));
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().unwrap(),
+        &css,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+fn label(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::builder()
+        .label(text)
+        .xalign(0.)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    if !class.is_empty() {
+        l.add_css_class(class);
+    }
+    l
+}
+
+fn file(info: &gio::FileInfo) -> gio::File {
+    info.attribute_object("standard::file")
+        .unwrap()
+        .downcast()
+        .unwrap()
+}
+
+fn rows() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let row = gtk::Box::new(Horizontal, 12);
+        let icon = gtk::Image::new();
+        icon.set_pixel_size(28);
+        row.append(&icon);
+        let names = gtk::Box::new(Vertical, 2);
+        names.set_hexpand(true);
+        names.append(&label("", ""));
+        names.append(&label("", "secondary"));
+        row.append(&names);
+        row.append(&label("", "secondary"));
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gdk::DragAction::COPY);
+        drag.connect_prepare(clone!(
+            #[weak]
+            item,
+            #[upgrade_or]
+            None,
+            move |_, _, _| {
+                let info = item.item().and_downcast::<gio::FileInfo>()?;
+                let files = gdk::FileList::from_array(&[file(&info)]);
+                Some(gdk::ContentProvider::for_value(&files.to_value()))
+            }
+        ));
+        row.add_controller(drag);
+        item.set_child(Some(&row));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
+        let row = item.child().unwrap();
+        let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
+        if let Some(i) = info.icon() {
+            icon.set_from_gicon(&i);
+        } else {
+            icon.set_icon_name(Some("text-x-generic-symbolic"));
+        }
+        let names = icon.next_sibling().unwrap();
+        names
+            .first_child()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .set_text(&info.display_name());
+        let parent = file(&info)
+            .parent()
+            .and_then(|p| p.basename())
+            .unwrap_or_default();
+        let date = info
+            .modification_date_time()
+            .and_then(|d| d.to_local().ok())
+            .and_then(|d| d.format("%d %b %Y  %H:%M").ok())
+            .unwrap_or_default();
+        names
+            .last_child()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .set_text(&format!("{}  ·  {}", parent.display(), date));
+        let size = if info.file_type() == gio::FileType::Directory {
+            "Folder".into()
+        } else {
+            glib::format_size(info.size() as u64)
+        };
+        row.last_child()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .set_text(&size);
+    });
+    factory
+}
+
+struct Browser {
+    dirs: gio::ListStore,
+    selection: gtk::SelectionModel,
+    filter: gtk::CustomFilter,
+    sorter: gtk::CustomSorter,
+    current: RefCell<Option<PathBuf>>,
+    sources: Vec<PathBuf>,
+    places: RefCell<Vec<(gtk::Button, Option<PathBuf>)>>,
+    heading: gtk::Label,
+    status: gtk::Label,
+    search: gtk::SearchEntry,
+    up: gtk::Button,
+    accept: gtk::Button,
+    active: gtk::DropDown,
+    filters: Vec<gtk::FileFilter>,
+    hidden: Cell<bool>,
+    query: RefCell<String>,
+    copy: bool,
+    finish: RefCell<Option<Finish>>,
+}
+
+impl Browser {
+    fn navigate(self: &Rc<Self>, path: Option<PathBuf>) {
+        self.up
+            .set_sensitive(path.as_ref().and_then(|p| p.parent()).is_some());
+        self.heading.set_text(
+            &path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or("Recent files".into()),
+        );
+        for (button, target) in self.places.borrow().iter() {
+            if *target == path {
+                button.add_css_class("active")
+            } else {
+                button.remove_css_class("active")
+            }
+        }
+        self.dirs.remove_all();
+        self.current.replace(path.clone());
+        self.query.borrow_mut().clear();
+        self.search.set_text("");
+        self.filter.changed(gtk::FilterChange::Different);
+        self.sorter.changed(gtk::SorterChange::Different);
+        let paths = path
+            .map(|p| vec![p])
+            .unwrap_or_else(|| self.sources.clone());
+        for p in paths {
+            let dir = gtk::DirectoryList::new(
+                Some(
+                    "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,standard::icon,standard::content-type,time::modified",
+                ),
+                Some(&gio::File::for_path(p)),
+            );
+            dir.connect_loading_notify(clone!(
+                #[weak(rename_to=b)]
+                self,
+                move |_| b.refresh()
+            ));
+            self.dirs.append(&dir);
+        }
+        self.refresh();
+    }
+
+    fn selected(&self) -> Vec<gio::FileInfo> {
+        let bits = self.selection.selection();
+        (0..bits.size() as u32)
+            .filter_map(|i| self.selection.item(bits.nth(i)).and_downcast())
+            .collect()
+    }
+
+    fn refresh(&self) {
+        let selected = self.selected();
+        let count = self.selection.n_items();
+        let folders = selected
+            .iter()
+            .filter(|i| i.file_type() == gio::FileType::Directory)
+            .count();
+        self.accept
+            .set_sensitive(!selected.is_empty() && (folders == 0 || selected.len() == 1));
+        let text = match selected.len() {
+            0 if count == 0 => {
+                let dirs = self
+                    .dirs
+                    .iter::<gtk::DirectoryList>()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                if dirs.iter().any(|d| d.is_loading()) {
+                    "Loading…".into()
+                } else if let Some(e) = dirs.iter().find_map(|d| d.error()) {
+                    e.message().to_string()
+                } else {
+                    "No matching files".into()
+                }
+            }
+            0 => format!("{count} items"),
+            1 => selected[0].display_name().to_string(),
+            _ if folders > 0 => "Choose files or open one folder".into(),
+            n => format!("{n} selected"),
+        };
+        self.status.set_text(&text);
+    }
+
+    fn choose(self: &Rc<Self>, window: &gtk::Window, items: Vec<gio::FileInfo>) {
+        if items.len() == 1 && items[0].file_type() == gio::FileType::Directory {
+            self.navigate(file(&items[0]).path());
+            return;
+        }
+        if items.is_empty()
+            || items
+                .iter()
+                .any(|i| i.file_type() != gio::FileType::Regular)
+        {
+            return;
+        }
+        let result = Selection {
+            files: items.iter().map(file).collect(),
+            filter: self.filters.get(self.active.selected() as usize).cloned(),
+            choices: vec![],
+        };
+        if self.copy {
+            let files = gdk::FileList::from_array(&result.files);
+            window.clipboard().set(&files);
+            self.status
+                .set_text(&format!("Copied {} to clipboard", result.files.len()));
+            return;
+        }
+        let done = self.finish.take();
+        if let Some(done) = done {
+            done(Some(result));
+        }
+        window.close();
+    }
+
+    fn place(
+        self: &Rc<Self>,
+        rail: &gtk::Box,
+        name: &str,
+        icon: &str,
+        color: &str,
+        path: Option<PathBuf>,
+    ) {
+        let button = gtk::Button::new();
+        button.set_css_classes(&["flat", "place"]);
+        let row = gtk::Box::new(Horizontal, 10);
+        let tile = gtk::Image::from_icon_name(icon);
+        tile.set_css_classes(&["tile", color]);
+        row.append(&tile);
+        row.append(&gtk::Label::new(Some(name)));
+        button.set_child(Some(&row));
+        self.places
+            .borrow_mut()
+            .push((button.clone(), path.clone()));
+        button.connect_clicked(clone!(
+            #[weak(rename_to=b)]
+            self,
+            move |_| b.navigate(path.clone())
+        ));
+        rail.append(&button);
+    }
+}
+
+pub fn open(req: Request, finish: Finish) -> gtk::Window {
+    let win = gtk::Window::builder()
+        .title(&req.title)
+        .default_width(850)
+        .default_height(560)
+        .build();
+    win.add_css_class("grabbler");
+    let root = gtk::Box::new(Horizontal, 0);
+    win.set_child(Some(&root));
+    let rail = gtk::Box::new(Vertical, 3);
+    rail.add_css_class("rail");
+    rail.set_width_request(176);
+    root.append(&rail);
+    rail.append(&label("Grabbler", "brand"));
+    let panel = gtk::Box::new(Vertical, 13);
+    panel.add_css_class("panel");
+    panel.set_hexpand(true);
+    root.append(&panel);
+    let nav = gtk::Box::new(Horizontal, 8);
+    panel.append(&nav);
+    let up = gtk::Button::from_icon_name("go-up-symbolic");
+    up.set_tooltip_text(Some("Parent folder (Alt+Up)"));
+    nav.append(&up);
+    let heading = label("", "heading");
+    heading.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    heading.set_hexpand(true);
+    nav.append(&heading);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search files"));
+    search.set_tooltip_text(Some("Search within this view (Ctrl+F)"));
+    nav.append(&search);
+
+    // GIO enumerates each location asynchronously. ListView recycles visible rows.
+    let dirs = gio::ListStore::new::<gtk::DirectoryList>();
+    let merged = gtk::FlattenListModel::new(Some(dirs.clone()));
+    let filter = gtk::CustomFilter::new(|_| true);
+    let filtered = gtk::FilterListModel::new(Some(merged), Some(filter.clone()));
+    let sorter = gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal);
+    let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
+    sorted.set_incremental(true);
+    let selection: gtk::SelectionModel = if req.multiple {
+        gtk::MultiSelection::new(Some(sorted)).upcast()
+    } else {
+        gtk::SingleSelection::builder()
+            .model(&sorted)
+            .autoselect(false)
+            .can_unselect(true)
+            .build()
+            .upcast()
+    };
+    let list = gtk::ListView::new(Some(selection.clone()), Some(rows()));
+    list.add_css_class("files");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    panel.append(&scroll);
+    let footer = gtk::Box::new(Horizontal, 8);
+    panel.append(&footer);
+    let status = label("", "secondary");
+    status.set_hexpand(true);
+    footer.append(&status);
+    let options: Vec<_> = req
+        .filters
+        .iter()
+        .map(|f| f.name().unwrap_or_default().to_string())
+        .collect();
+    let active =
+        gtk::DropDown::from_strings(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    active.set_selected(req.active);
+    if !options.is_empty() {
+        footer.append(&active);
+    }
+    let cancel = gtk::Button::with_label(if req.copy { "Close" } else { "Cancel" });
+    footer.append(&cancel);
+    let accept = gtk::Button::with_mnemonic(&req.accept);
+    accept.set_css_classes(&["suggested-action", "confirm"]);
+    footer.append(&accept);
+
+    let home = glib::home_dir();
+    let special =
+        |d: Dir, fallback: &str| glib::user_special_dir(d).unwrap_or_else(|| home.join(fallback));
+    let downloads = special(Dir::Downloads, "Downloads");
+    let pictures = special(Dir::Pictures, "Pictures");
+    let videos = special(Dir::Videos, "Videos");
+    let shots = pictures.join("Screenshots");
+    let mut sources = vec![
+        downloads.clone(),
+        pictures.clone(),
+        shots.clone(),
+        videos.clone(),
+    ];
+    sources.sort();
+    sources.dedup();
+    sources.retain(|p| p != &home && p.is_dir());
+    let b = Rc::new(Browser {
+        dirs,
+        selection,
+        filter,
+        sorter,
+        current: RefCell::new(None),
+        sources,
+        places: Default::default(),
+        heading,
+        status,
+        search,
+        up,
+        accept,
+        active,
+        filters: req.filters,
+        hidden: Cell::new(false),
+        query: Default::default(),
+        copy: req.copy,
+        finish: RefCell::new(Some(finish)),
+    });
+    b.place(
+        &rail,
+        "Recent",
+        "document-open-recent-symbolic",
+        "lavender",
+        None,
+    );
+    rail.append(&label("PLACES", "group"));
+    for (name, icon, color, path) in [
+        ("Home", "user-home-symbolic", "mint", home.clone()),
+        ("Downloads", "folder-download-symbolic", "blue", downloads),
+        (
+            "Documents",
+            "folder-documents-symbolic",
+            "orange",
+            special(Dir::Documents, "Documents"),
+        ),
+        ("Pictures", "folder-pictures-symbolic", "pink", pictures),
+        ("Screenshots", "camera-photo-symbolic", "lavender", shots),
+        ("Videos", "folder-videos-symbolic", "green", videos),
+    ] {
+        if path.is_dir() {
+            b.place(&rail, name, icon, color, Some(path));
+        }
+    }
+    let hidden = gtk::CheckButton::with_label("Hidden files");
+    hidden.set_valign(gtk::Align::End);
+    hidden.set_vexpand(true);
+    hidden.set_margin_start(8);
+    rail.append(&hidden);
+    hidden.connect_toggled(clone!(
+        #[weak]
+        b,
+        move |button| {
+            b.hidden.set(button.is_active());
+            b.filter.changed(gtk::FilterChange::Different);
+        }
+    ));
+    b.filter.set_filter_func(clone!(
+        #[weak]
+        b,
+        #[upgrade_or]
+        false,
+        move |obj| {
+            let i = obj.downcast_ref::<gio::FileInfo>().unwrap();
+            if !b.hidden.get() && i.is_hidden() {
+                return false;
+            }
+            let allowed = match i.file_type() {
+                gio::FileType::Directory => b.current.borrow().is_some(),
+                gio::FileType::Regular => b
+                    .filters
+                    .get(b.active.selected() as usize)
+                    .is_none_or(|f| f.match_(i)),
+                _ => false,
+            };
+            let query = b.query.borrow();
+            allowed
+                && (query.is_empty() || i.display_name().to_lowercase().contains(query.as_str()))
+        }
+    ));
+    b.sorter.set_sort_func(clone!(
+        #[weak]
+        b,
+        #[upgrade_or]
+        gtk::Ordering::Equal,
+        move |x, y| {
+            let x = x.downcast_ref::<gio::FileInfo>().unwrap();
+            let y = y.downcast_ref::<gio::FileInfo>().unwrap();
+            let order = if b.current.borrow().is_none() {
+                y.attribute_uint64("time::modified")
+                    .cmp(&x.attribute_uint64("time::modified"))
+            } else {
+                (y.file_type() == gio::FileType::Directory)
+                    .cmp(&(x.file_type() == gio::FileType::Directory))
+            };
+            order
+                .then_with(|| x.display_name().cmp(&y.display_name()))
+                .into()
+        }
+    ));
+    b.selection.connect_items_changed(clone!(
+        #[weak]
+        b,
+        move |_, _, _, _| b.refresh()
+    ));
+    b.selection.connect_selection_changed(clone!(
+        #[weak]
+        b,
+        move |_, _, _| b.refresh()
+    ));
+    b.active.connect_selected_notify(clone!(
+        #[weak]
+        b,
+        move |_| b.filter.changed(gtk::FilterChange::Different)
+    ));
+    b.search.connect_search_changed(clone!(
+        #[weak]
+        b,
+        move |entry| {
+            b.query.replace(entry.text().to_lowercase());
+            b.filter.changed(gtk::FilterChange::Different);
+        }
+    ));
+    b.search.connect_activate(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |entry| {
+            b.query.replace(entry.text().to_lowercase());
+            b.filter.changed(gtk::FilterChange::Different);
+            if let Some(first) = b.selection.item(0).and_downcast() {
+                b.choose(&win, vec![first]);
+            }
+        }
+    ));
+    b.up.connect_clicked(clone!(
+        #[weak]
+        b,
+        move |_| {
+            let parent = b
+                .current
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.parent().map(PathBuf::from));
+            if parent.is_some() {
+                b.navigate(parent);
+            }
+        }
+    ));
+    list.connect_activate(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |_, pos| {
+            if let Some(item) = b.selection.item(pos).and_downcast() {
+                b.choose(&win, vec![item]);
+            }
+        }
+    ));
+    b.accept.connect_clicked(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |_| b.choose(&win, b.selected())
+    ));
+    cancel.connect_clicked(clone!(
+        #[weak]
+        win,
+        move |_| win.close()
+    ));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        #[weak]
+        hidden,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            match key {
+                gdk::Key::Escape => win.close(),
+                gdk::Key::f if ctrl => {
+                    b.search.grab_focus();
+                }
+                gdk::Key::h if ctrl => hidden.set_active(!hidden.is_active()),
+                gdk::Key::Up if mods.contains(gdk::ModifierType::ALT_MASK) => b.up.emit_clicked(),
+                gdk::Key::Return if ctrl => b.choose(&win, b.selected()),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    win.add_controller(keys);
+    gtk::prelude::GtkWindowExt::set_focus(&win, Some(&list));
+    b.navigate(req.folder.or_else(|| b.sources.is_empty().then_some(home)));
+    win.connect_close_request(move |_| {
+        if let Some(done) = b.finish.take() {
+            done(None);
+        }
+        glib::Propagation::Proceed
+    });
+    win
+}
