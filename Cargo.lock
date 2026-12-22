@@ -292,8 +292,9 @@ dependencies = [
 
 [[package]]
 name = "grabbler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "futures-util",
  "gdk4-wayland",
  "gtk4",
 ]

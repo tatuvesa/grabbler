@@ -1,6 +1,8 @@
 mod native;
 mod picker;
 mod portal;
+mod preview;
+mod settings;
 
 use gtk::{gio, glib, prelude::*};
 use std::path::PathBuf;
@@ -61,17 +63,18 @@ fn main() -> glib::ExitCode {
             }
         }
     }
+    settings::renderer();
     glib::set_prgname(Some("grabbler"));
     glib::set_application_name("Grabbler");
+    let main_loop = glib::MainLoop::new(None, false);
+    if serve {
+        return portal::run(main_loop);
+    }
     if let Err(e) = gtk::init() {
         eprintln!("{e}");
         return glib::ExitCode::FAILURE;
     }
     picker::style();
-    let main_loop = glib::MainLoop::new(None, false);
-    if serve {
-        return portal::run(main_loop);
-    }
     let quit = main_loop.clone();
     let success = std::rc::Rc::new(std::cell::Cell::new(false));
     let selected = success.clone();

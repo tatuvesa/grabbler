@@ -1,4 +1,7 @@
-use crate::{Finish, Request, Selection};
+use crate::{
+    Finish, Request, Selection, preview,
+    settings::{self, Settings},
+};
 use glib::{UserDirectory as Dir, clone};
 use gtk::{
     Orientation::{Horizontal, Vertical},
@@ -33,14 +36,14 @@ fn label(text: &str, class: &str) -> gtk::Label {
     l
 }
 
-fn file(info: &gio::FileInfo) -> gio::File {
+pub(super) fn file(info: &gio::FileInfo) -> gio::File {
     info.attribute_object("standard::file")
         .unwrap()
         .downcast()
         .unwrap()
 }
 
-fn rows() -> gtk::SignalListItemFactory {
+fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -70,7 +73,18 @@ fn rows() -> gtk::SignalListItemFactory {
         row.add_controller(drag);
         item.set_child(Some(&row));
     });
-    factory.connect_bind(|_, item| {
+    let recycle = thumbs.clone();
+    factory.connect_unbind(move |_, item| {
+        if let Some(icon) = item
+            .downcast_ref::<gtk::ListItem>()
+            .and_then(|i| i.child())
+            .and_then(|row| row.first_child())
+            .and_downcast::<gtk::Image>()
+        {
+            recycle.unbind(&icon);
+        }
+    });
+    factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
         let row = item.child().unwrap();
@@ -80,6 +94,7 @@ fn rows() -> gtk::SignalListItemFactory {
         } else {
             icon.set_icon_name(Some("text-x-generic-symbolic"));
         }
+        thumbs.bind(&icon, &info);
         let names = icon.next_sibling().unwrap();
         names
             .first_child()
@@ -129,6 +144,8 @@ struct Browser {
     active: gtk::DropDown,
     filters: Vec<gtk::FileFilter>,
     hidden: Cell<bool>,
+    prefs: Cell<Settings>,
+    preview: gtk::Button,
     query: RefCell<String>,
     copy: bool,
     finish: RefCell<Option<Finish>>,
@@ -191,6 +208,8 @@ impl Browser {
             .iter()
             .filter(|i| i.file_type() == gio::FileType::Directory)
             .count();
+        self.preview
+            .set_sensitive(selected.len() == 1 && folders == 0);
         self.accept
             .set_sensitive(!selected.is_empty() && (folders == 0 || selected.len() == 1));
         let text = match selected.len() {
@@ -282,6 +301,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         .default_height(560)
         .build();
     win.add_css_class("grabbler");
+    let prefs = Settings::load();
+    prefs.style(&win);
     let root = gtk::Box::new(Horizontal, 0);
     win.set_child(Some(&root));
     let rail = gtk::Box::new(Vertical, 3);
@@ -306,6 +327,12 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     search.set_placeholder_text(Some("Search files"));
     search.set_tooltip_text(Some("Search within this view (Ctrl+F)"));
     nav.append(&search);
+    let peek = gtk::Button::from_icon_name("view-reveal-symbolic");
+    peek.set_tooltip_text(Some("Preview selection (Space)"));
+    nav.append(&peek);
+    let config = gtk::Button::from_icon_name("emblem-system-symbolic");
+    config.set_tooltip_text(Some("Settings (Ctrl+,)"));
+    nav.append(&config);
 
     // GIO enumerates each location asynchronously. ListView recycles visible rows.
     let dirs = gio::ListStore::new::<gtk::DirectoryList>();
@@ -325,13 +352,15 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             .build()
             .upcast()
     };
-    let list = gtk::ListView::new(Some(selection.clone()), Some(rows()));
+    let thumbs = Rc::new(preview::Thumbnails::default());
+    let list = gtk::ListView::new(Some(selection.clone()), Some(rows(thumbs.clone())));
     list.add_css_class("files");
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    thumbs.attach(&scroll, prefs.thumbnails);
     panel.append(&scroll);
     let footer = gtk::Box::new(Horizontal, 8);
     panel.append(&footer);
@@ -386,7 +415,9 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         accept,
         active,
         filters: req.filters,
-        hidden: Cell::new(false),
+        prefs: Cell::new(prefs),
+        preview: peek,
+        hidden: Cell::new(prefs.hidden),
         query: Default::default(),
         copy: req.copy,
         finish: RefCell::new(Some(finish)),
@@ -401,7 +432,12 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     rail.append(&label("PLACES", "group"));
     for (name, icon, color, path) in [
         ("Home", "user-home-symbolic", "mint", home.clone()),
-        ("Downloads", "folder-download-symbolic", "blue", downloads),
+        (
+            "Downloads",
+            "folder-download-symbolic",
+            "blue",
+            downloads.clone(),
+        ),
         (
             "Documents",
             "folder-documents-symbolic",
@@ -421,6 +457,52 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     hidden.set_vexpand(true);
     hidden.set_margin_start(8);
     rail.append(&hidden);
+    hidden.set_active(prefs.hidden);
+    config.connect_clicked(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        #[weak]
+        hidden,
+        move |_| {
+            settings::show(
+                &win,
+                b.prefs.get(),
+                clone!(
+                    #[weak]
+                    b,
+                    #[weak]
+                    win,
+                    #[weak]
+                    hidden,
+                    #[strong]
+                    thumbs,
+                    move |cfg| {
+                        let old = b.prefs.replace(cfg);
+                        if old.hidden != cfg.hidden {
+                            hidden.set_active(cfg.hidden);
+                        }
+                        cfg.style(&win);
+                        thumbs.enable(cfg.thumbnails);
+                    }
+                ),
+            );
+        }
+    ));
+    b.preview.connect_clicked(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |_| {
+            if let [info] = b.selected().as_slice()
+                && info.file_type() == gio::FileType::Regular
+            {
+                preview::show(&win, info.clone(), b.prefs.get().size());
+            }
+        }
+    ));
     hidden.connect_toggled(clone!(
         #[weak]
         b,
@@ -554,12 +636,25 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         win,
         #[weak]
         hidden,
+        #[weak]
+        config,
+        #[weak]
+        list,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             match key {
                 gdk::Key::Escape => win.close(),
+                gdk::Key::comma if ctrl => config.emit_clicked(),
+                gdk::Key::space
+                    if !ctrl
+                        && b.preview.is_sensitive()
+                        && gtk::prelude::GtkWindowExt::focus(&win)
+                            .is_some_and(|f| f == list || f.is_ancestor(&list)) =>
+                {
+                    b.preview.emit_clicked()
+                }
                 gdk::Key::f if ctrl => {
                     b.search.grab_focus();
                 }
@@ -573,7 +668,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     ));
     win.add_controller(keys);
     gtk::prelude::GtkWindowExt::set_focus(&win, Some(&list));
-    b.navigate(req.folder.or_else(|| b.sources.is_empty().then_some(home)));
+    b.navigate(req.folder.or_else(|| match prefs.start {
+        2 if downloads.is_dir() => Some(downloads),
+        1 | 2 => Some(home),
+        _ => b.sources.is_empty().then_some(home),
+    }));
     win.connect_close_request(move |_| {
         if let Some(done) = b.finish.take() {
             done(None);

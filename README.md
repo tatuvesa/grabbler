@@ -4,7 +4,7 @@ A small Rust and GTK4 file picker for Linux. Use it as a keyboard shortcut, a co
 
 ## Try it
 
-On Arch, install `base-devel`, `gtk4`, `adwaita-icon-theme` and a current stable Rust toolchain with Cargo. GTK 4.12 or newer is required. The portal integration also needs `xdg-desktop-portal`.
+On Arch, install `base-devel`, `gtk4`, `glycin`, `adwaita-icon-theme` and a current stable Rust toolchain with Cargo. GTK 4.12 or newer is required. The portal integration also needs `xdg-desktop-portal`.
 
 ```sh
 cargo build --release --locked
@@ -17,6 +17,8 @@ cargo build --release --locked
 
 | Shortcut | Action |
 | --- | --- |
+| Space | Preview one selected file, or close the preview |
+| Ctrl+, | Open Settings |
 | Ctrl+F | Search names in this view |
 | Enter in search | Pick the first match |
 | Alt+Up | Parent directory |
@@ -24,7 +26,22 @@ cargo build --release --locked
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
 
-Directory enumeration uses GTK's asynchronous DirectoryList. Sorting is incremental and the list recycles rows. Metadata still grows with directory size. To compare memory use on systems with heavy graphics drivers, try `GDK_DISABLE=gl,vulkan GSK_RENDERER=cairo grabbler --copy`.
+## Previews and settings
+
+Select one file and press **Space**, or use the eye button. Press Space or Escape to close the preview. Image thumbnails load for visible rows only. Disabling them leaves manual previews available.
+
+| File | Preview | Arch package |
+| --- | --- | --- |
+| Image | Scaled image and row thumbnail | glycin |
+| Plain text and common source files | First 16 KiB | Built in |
+| PDF | First page | poppler (optional) |
+| Video | Still frame | ffmpegthumbnailer (optional) |
+
+The gear button opens Settings. Changes are saved to `$XDG_CONFIG_HOME/grabbler/settings.ini` (normally `~/.config/grabbler/settings.ini`). Choose an accent, corner style, row density, initial folder, hidden file behavior, preview size and thumbnail preference. A requested directory takes priority over the initial folder. New picker windows read the saved options.
+
+Grabbler defaults to Cairo to avoid loading graphics drivers for a small dialog. Turn on **System renderer** and restart the process to let GTK choose. For the portal, logging out and back in restarts the backend. An explicit GSK_RENDERER environment setting takes priority.
+
+The portal waits until its first request to initialize GTK. Directory enumeration uses asynchronous DirectoryList, incremental sorting and recycled rows. Metadata still grows with directory size. A single decoder slot per process limits parallel work. Helper processes can use extra memory briefly, especially for large photos and videos. Grabbler keeps no thumbnail cache on disk.
 
 ## Install locally on Arch
 

@@ -1,12 +1,14 @@
 # Local checkout build. See README.md before preparing an AUR release.
 pkgname=grabbler
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='GTK4 file picker and XDG FileChooser backend'
 arch=('x86_64')
 license=('MIT')
-depends=('gtk4>=1:4.12' 'glib2' 'glibc' 'gcc-libs' 'pango' 'adwaita-icon-theme')
-optdepends=('xdg-desktop-portal: use Grabbler in other applications')
+depends=('gtk4>=1:4.12' 'glib2' 'glibc' 'gcc-libs' 'pango' 'adwaita-icon-theme' 'glycin')
+optdepends=('xdg-desktop-portal: use Grabbler in other applications'
+            'poppler: first-page PDF previews'
+            'ffmpegthumbnailer: video still previews')
 makedepends=('cargo')
 options=('!lto' '!debug')
 

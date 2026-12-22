@@ -125,6 +125,14 @@ fn handle(
     args: Variant,
     call: gio::DBusMethodInvocation,
 ) {
+    // The portal is activated at login on some desktops. Defer the display until first use.
+    if !gtk::is_initialized() {
+        if gtk::init().is_err() {
+            call.return_dbus_error("org.freedesktop.DBus.Error.Failed", "Cannot open display");
+            return;
+        }
+        picker::style();
+    }
     let handle = args.child_value(0);
     let opts = VariantDict::new(Some(&args.child_value(4)));
     let req = request(args.child_value(3).str().unwrap_or_default(), &opts, method);
