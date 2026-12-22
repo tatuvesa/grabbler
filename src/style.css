@@ -21,10 +21,10 @@
 .confirm { min-width: 86px; font-weight: bold; }
 .compact .files row { padding: 3px 9px; }
 .compact .files row box box .secondary { font-size: 0; opacity: 0; }
-.preferences { padding: 18px 22px 22px; }
-.section-title { margin: 8px 4px 0; font-size: 13px; font-weight: bold; }
+.preferences { padding: 6px 22px 12px; }
+.section-title { margin: 3px 4px 0; font-size: 13px; font-weight: bold; }
 .settings-card { background: alpha(@theme_fg_color,.055); border-radius: 14px; }
-.setting { padding: 10px 14px; }
+.setting { padding: 7px 14px; }
 .setting + .setting { border-top: 1px solid alpha(@theme_fg_color,.09); }
 .setting-name { font-weight: 600; }
 .preferences button { border-radius: 10px; }
@@ -34,3 +34,6 @@
 .teal .confirm, .teal switch:checked { background: #147461; color: white; }
 .square .files, .square .files row, .square .settings-card, .square button, .square .tile, .square entry { border-radius: 0; }
 .round .files, .round .files row, .round .settings-card, .round button, .round .tile, .round entry { border-radius: 18px; }
+.detail-head { margin: 16px 22px 4px; }
+.detail-head button { border-radius: 10px; }
+.share-footer { margin: 8px 22px 18px; }

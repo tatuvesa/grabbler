@@ -18,13 +18,25 @@ cargo build --release --locked
 | Shortcut | Action |
 | --- | --- |
 | Space | Preview one selected file, or close the preview |
-| Ctrl+, | Open Settings |
+| Ctrl+, | Open Settings in the current window |
+| Ctrl+Shift+S | Prepare a share copy of one selected file |
 | Ctrl+F | Search names in this view |
 | Enter in search | Pick the first match |
 | Alt+Up | Parent directory |
 | Ctrl+H | Toggle hidden files |
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
+
+## Share a copy
+
+Select one file and choose **Share copy…**. Grabbler prepares a separate local file for the requesting app, CLI or clipboard. The original stays untouched. Normal Open, Copy and drag actions still use the original.
+
+- **Random filename** generates a new name and keeps the extension. This alone leaves embedded metadata intact.
+- **Strip metadata** re-encodes a JPEG or PNG with ImageMagick, applies orientation and removes embedded profiles, tags and comments. Visible details in the pixels remain. Re-encoding can change colours and JPEG quality.
+- **Resize** limits the longest edge to 1920, 1280 or 800 pixels without enlarging small images.
+- **JPEG quality** runs from 1 to 100. The percentage controls encoder quality. The size readout measures the prepared file and shows how much its size changed. PNG transparency becomes white when converting to JPEG. Both resizing and JPEG conversion strip metadata.
+
+On Arch install `imagemagick` for image processing. Press **Use copy** or **Copy file** to confirm. Grabbler never sends files over the network. A copy lives in a private directory under `$XDG_CACHE_HOME/grabbler/shares` (normally `~/.cache/grabbler/shares`). Grabbler clears copies older than 24 hours when a picker opens. Use these for sharing, since edits to a temporary file do not update the original.
 
 ## Previews and settings
 
@@ -37,7 +49,7 @@ Select one file and press **Space**, or use the eye button. Press Space or Escap
 | PDF | First page | poppler (optional) |
 | Video | Still frame | ffmpegthumbnailer (optional) |
 
-The gear button opens Settings. Changes are saved to `$XDG_CONFIG_HOME/grabbler/settings.ini` (normally `~/.config/grabbler/settings.ini`). Choose an accent, corner style, row density, initial folder, hidden file behavior, preview size and thumbnail preference. A requested directory takes priority over the initial folder. New picker windows read the saved options.
+The gear button opens Settings alongside the sidebar. Use the back arrow or Escape to return to the same selection, or choose another folder directly. Changes are saved to `$XDG_CONFIG_HOME/grabbler/settings.ini` (normally `~/.config/grabbler/settings.ini`). Choose an accent, corner style, row density, initial folder, hidden file behavior, preview size and thumbnail preference. A requested directory takes priority over the initial folder. New picker windows read the saved options.
 
 Grabbler defaults to Cairo to avoid loading graphics drivers for a small dialog. Turn on **System renderer** and restart the process to let GTK choose. For the portal, logging out and back in restarts the backend. An explicit GSK_RENDERER environment setting takes priority.
 
@@ -74,15 +86,6 @@ tests/portal.sh
 ```
 
 The smoke test needs a standard Arch install of xdg-desktop-portal, python-gobject, xorg-server-xvfb, xorg-xauth, xdotool and dbus. It runs the public portal on a private session bus and X display with temporary files. Pass a binary path to test a release build. It doesn't test Flatpak document grants, real compositor parenting or browser settings.
-
-## Before publishing on the AUR
-
-The checked-in PKGBUILD builds from its parent directory for local development. For a public package:
-
-1. Publish the source, Cargo.lock and LICENSE, then tag a release matching Cargo.toml. Check the package name in the Arch repositories and AUR.
-2. Create a separate AUR packaging checkout. Add the maintainer, upstream URL, a versioned source archive and its SHA-256 checksum. Change the PKGBUILD's _project function to enter the extracted source tree under $srcdir instead of the local parent. Verify the archive layout.
-3. Test with Arch devtools in a clean chroot, run namcap, and verify install, portal selection and removal on real desktops. Generate metadata with `makepkg --printsrcinfo > .SRCINFO`.
-4. Register an AUR account, add an SSH public key and push the PKGBUILD and .SRCINFO to the AUR Git repository. Keep binaries and build directories out of that repository. See the [AUR submission guidelines](https://wiki.archlinux.org/title/AUR_submission_guidelines).
 
 ## License
 

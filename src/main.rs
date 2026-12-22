@@ -3,6 +3,7 @@ mod picker;
 mod portal;
 mod preview;
 mod settings;
+mod share;
 
 use gtk::{gio, glib, prelude::*};
 use std::path::PathBuf;

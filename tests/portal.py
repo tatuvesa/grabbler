@@ -34,8 +34,9 @@ def choose(method, options, keys, expected, code=0):
     loop.run()
     path, status, result = responses.pop()
     assert path == handle and status == code, (path, status, result)
-    assert sorted(result.get("uris", [])) == sorted((home / f).as_uri() for f in expected), result
-    print("PASS", method, expected, flush=True)
+    if expected is not None:
+        assert sorted(result.get("uris", [])) == sorted((home / f).as_uri() for f in expected), result
+    print("PASS", method, expected if expected is not None else "share copy", flush=True)
     return result
 
 
@@ -58,3 +59,19 @@ options = {"choices": variant("a(ssa(ss)s)", [
 ]), "current_name": variant("s", "note.md")}
 result = choose("SaveFile", options, "key Return", ["note.md"])
 assert dict(result["choices"]) == {"meta": "true", "format": "md"}, result
+
+
+# Opening Settings and returning must preserve the current selection.
+text_only = {"filters": variant("a(sa(us))", [("Text", [(0, "other.txt")])])}
+choose("OpenFile", text_only,
+       "key Home ctrl+comma sleep 0.2 key Escape ctrl+Return", ["Downloads/other.txt"])
+
+original = home / "Downloads/private.csv"
+original.write_text("unchanged")
+result = choose("OpenFile", {"filters": variant("a(sa(us))", [("Text", [(0, "*.csv")])])},
+                "key Home ctrl+shift+s sleep 0.2 key Tab Tab Return", None)
+uri, = result["uris"]
+copy = Path.from_uri(uri)
+assert copy.is_relative_to(Path(os.environ["XDG_CACHE_HOME"]) / "grabbler/shares")
+assert copy.name != original.name and copy.suffix == ".csv"
+assert copy.read_text() == original.read_text() == "unchanged"

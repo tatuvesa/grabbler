@@ -107,9 +107,10 @@ pub fn renderer() {
     }
 }
 
-fn section(body: &gtk::Box, title: &str) -> gtk::Box {
+pub(super) fn section(body: &gtk::Box, title: &str) -> gtk::Box {
     let label = gtk::Label::builder()
         .label(title)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .xalign(0.)
         .css_classes(["section-title"])
         .build();
@@ -120,7 +121,7 @@ fn section(body: &gtk::Box, title: &str) -> gtk::Box {
     group
 }
 
-fn row(
+pub(super) fn row(
     group: &gtk::Box,
     icon: &str,
     color: &str,
@@ -155,52 +156,20 @@ fn row(
     group.append(&line);
 }
 
-pub fn show(parent: &gtk::Window, current: Settings, apply: impl Fn(Settings) + 'static) {
-    let win = gtk::Window::builder()
-        .title("Grabbler Settings")
-        .default_width(560)
-        .default_height(646)
-        .transient_for(parent)
-        .destroy_with_parent(true)
-        .modal(true)
-        .build();
-    current.style(&win);
-    let body = gtk::Box::new(Vertical, 8);
+pub fn page(current: Settings, apply: impl Fn(Settings) + 'static) -> gtk::ScrolledWindow {
+    let body = gtk::Box::new(Vertical, 6);
     body.add_css_class("preferences");
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&body)
         .build();
-    win.set_child(Some(&scroll));
-    let head = gtk::Box::new(Horizontal, 10);
-    head.append(
-        &gtk::Label::builder()
-            .label("Settings")
-            .css_classes(["heading"])
-            .hexpand(true)
-            .xalign(0.)
-            .build(),
-    );
-    let done = gtk::Button::with_label("Done");
-    done.set_css_classes(&["suggested-action", "confirm"]);
-    done.connect_clicked(glib::clone!(
-        #[weak]
-        win,
-        move |_| win.close()
-    ));
-    head.append(&done);
-    body.append(&head);
     let error = gtk::Label::builder()
         .wrap(true)
         .visible(false)
         .css_classes(["error"])
         .build();
     body.append(&error);
-    let weak = win.downgrade();
     let update = Rc::new(move |s: Settings| {
-        if let Some(window) = weak.upgrade() {
-            s.style(&window);
-        }
         match s.save() {
             Ok(()) => error.set_visible(false),
             Err(e) => {
@@ -322,23 +291,7 @@ pub fn show(parent: &gtk::Window, current: Settings, apply: impl Fn(Settings) + 
             update(cfg);
         });
     }
-    let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(glib::clone!(
-        #[weak]
-        win,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, k, _, _| {
-            if k == gtk::gdk::Key::Escape {
-                win.close();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        }
-    ));
-    win.add_controller(keys);
-    win.present();
+    scroll
 }
 
 #[cfg(test)]

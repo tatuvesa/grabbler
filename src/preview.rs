@@ -37,6 +37,10 @@ thread_local! {
     static DECODER: Rc<futures_util::lock::Mutex<()>> = Rc::default();
 }
 
+pub(super) fn decoder() -> Rc<futures_util::lock::Mutex<()>> {
+    DECODER.with(Rc::clone)
+}
+
 // Decode outside GTK and keep only a scaled PNG. No shell, original-size textures or disk cache.
 async fn render(
     file: gio::File,
@@ -44,7 +48,7 @@ async fn render(
     size: u32,
     owner: Option<glib::WeakRef<gtk::Window>>,
 ) -> Result<gdk::Texture, String> {
-    let decoder = DECODER.with(Rc::clone);
+    let decoder = decoder();
     let _slot = decoder.lock().await;
     if owner.as_ref().is_some_and(|win| win.upgrade().is_none()) {
         return Err("Preview closed".into());
@@ -136,6 +140,11 @@ impl Thumbnails {
     pub fn attach(self: &Rc<Self>, scroll: &gtk::ScrolledWindow, enabled: bool) {
         self.viewport.set(Some(scroll));
         self.enabled.set(enabled);
+        scroll.connect_map(glib::clone!(
+            #[weak(rename_to=t)]
+            self,
+            move |_| t.schedule()
+        ));
         let adjustment = scroll.vadjustment();
         adjustment.connect_value_changed(glib::clone!(
             #[weak(rename_to=t)]
@@ -173,11 +182,7 @@ impl Thumbnails {
         }
         if !enabled {
             for row in self.rows.borrow_mut().iter_mut() {
-                if let Some(i) = row.info.icon() {
-                    row.icon.set_from_gicon(&i);
-                } else {
-                    row.icon.clear();
-                }
+                crate::picker::set_file_icon(&row.icon, &row.info);
                 row.attempted = false;
             }
         }

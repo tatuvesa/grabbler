@@ -43,6 +43,15 @@ pub(super) fn file(info: &gio::FileInfo) -> gio::File {
         .unwrap()
 }
 
+// Only materialize icons for recycled list rows, not every file in the directory.
+pub(super) fn set_file_icon(icon: &gtk::Image, info: &gio::FileInfo) {
+    if let Some(mime) = info.content_type() {
+        icon.set_from_gicon(&gio::content_type_get_icon(&mime));
+    } else {
+        icon.set_icon_name(Some("text-x-generic-symbolic"));
+    }
+}
+
 fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -89,11 +98,7 @@ fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
         let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
         let row = item.child().unwrap();
         let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
-        if let Some(i) = info.icon() {
-            icon.set_from_gicon(&i);
-        } else {
-            icon.set_icon_name(Some("text-x-generic-symbolic"));
-        }
+        set_file_icon(&icon, &info);
         thumbs.bind(&icon, &info);
         let names = icon.next_sibling().unwrap();
         names
@@ -129,6 +134,10 @@ fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
 }
 
 struct Browser {
+    pages: gtk::Stack,
+    list: gtk::ListView,
+    sorted: gtk::SortListModel,
+    initial_scroll: Cell<bool>,
     dirs: gio::ListStore,
     selection: gtk::SelectionModel,
     filter: gtk::CustomFilter,
@@ -146,13 +155,77 @@ struct Browser {
     hidden: Cell<bool>,
     prefs: Cell<Settings>,
     preview: gtk::Button,
+    share: gtk::Button,
     query: RefCell<String>,
     copy: bool,
     finish: RefCell<Option<Finish>>,
 }
 
 impl Browser {
+    fn back(&self) {
+        if let Some(page) = self.pages.child_by_name("detail") {
+            self.pages.set_visible_child_name("files");
+            self.pages.remove(&page);
+            self.list.grab_focus();
+            for (button, target) in self.places.borrow().iter() {
+                if *target == *self.current.borrow() {
+                    button.add_css_class("active");
+                }
+            }
+        }
+    }
+
+    fn detail(self: &Rc<Self>, title: &str, content: &impl IsA<gtk::Widget>) {
+        self.back();
+        for (button, _) in self.places.borrow().iter() {
+            button.remove_css_class("active");
+        }
+        let page = gtk::Box::new(Vertical, 0);
+        let head = gtk::Box::new(Horizontal, 10);
+        head.add_css_class("detail-head");
+        let back = gtk::Button::from_icon_name("go-previous-symbolic");
+        back.set_tooltip_text(Some("Back to files (Escape)"));
+        back.connect_clicked(clone!(
+            #[weak(rename_to=b)]
+            self,
+            move |_| b.back()
+        ));
+        head.append(&back);
+        head.append(&label(title, "heading"));
+        page.append(&head);
+        content.set_vexpand(true);
+        page.append(content);
+        self.pages.add_named(&page, Some("detail"));
+        self.pages.set_visible_child(&page);
+        back.grab_focus();
+    }
+
+    // GTK anchors the first batch while later directories can sort above it.
+    fn scroll_after_load(&self) {
+        if self.initial_scroll.get()
+            && self.sorted.pending() == 0
+            && self
+                .dirs
+                .iter::<gtk::DirectoryList>()
+                .flatten()
+                .all(|d| !d.is_loading())
+        {
+            self.initial_scroll.set(false);
+            if self.selection.n_items() > 0
+                && self.selection.selection().is_empty()
+                && self.search.text().is_empty()
+            {
+                self.list.scroll_to(0, gtk::ListScrollFlags::FOCUS, None);
+            }
+        }
+    }
+
     fn navigate(self: &Rc<Self>, path: Option<PathBuf>) {
+        let same = self.pages.child_by_name("detail").is_some() && *self.current.borrow() == path;
+        self.back();
+        if same {
+            return;
+        }
         self.up
             .set_sensitive(path.as_ref().and_then(|p| p.parent()).is_some());
         self.heading.set_text(
@@ -168,6 +241,7 @@ impl Browser {
                 button.remove_css_class("active")
             }
         }
+        self.initial_scroll.set(false);
         self.dirs.remove_all();
         self.current.replace(path.clone());
         self.query.borrow_mut().clear();
@@ -180,17 +254,21 @@ impl Browser {
         for p in paths {
             let dir = gtk::DirectoryList::new(
                 Some(
-                    "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,standard::icon,standard::content-type,time::modified",
+                    "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,standard::content-type,time::modified",
                 ),
                 Some(&gio::File::for_path(p)),
             );
             dir.connect_loading_notify(clone!(
                 #[weak(rename_to=b)]
                 self,
-                move |_| b.refresh()
+                move |_| {
+                    b.refresh();
+                    b.scroll_after_load();
+                }
             ));
             self.dirs.append(&dir);
         }
+        self.initial_scroll.set(true);
         self.refresh();
     }
 
@@ -208,6 +286,8 @@ impl Browser {
             .iter()
             .filter(|i| i.file_type() == gio::FileType::Directory)
             .count();
+        self.share
+            .set_sensitive(selected.len() == 1 && folders == 0);
         self.preview
             .set_sensitive(selected.len() == 1 && folders == 0);
         self.accept
@@ -247,8 +327,12 @@ impl Browser {
         {
             return;
         }
+        self.deliver(window, items.iter().map(file).collect());
+    }
+
+    fn deliver(&self, window: &gtk::Window, files: Vec<gio::File>) {
         let result = Selection {
-            files: items.iter().map(file).collect(),
+            files,
             filter: self.filters.get(self.active.selected() as usize).cloned(),
             choices: vec![],
         };
@@ -278,6 +362,32 @@ impl Browser {
         button.set_css_classes(&["flat", "place"]);
         let row = gtk::Box::new(Horizontal, 10);
         let tile = gtk::Image::from_icon_name(icon);
+        if icon == "folder-download-symbolic" {
+            // Colloid's folder-download glyph is off-centre. Its simple arrow is symmetric.
+            let settings = tile.settings();
+            let update = clone!(
+                #[weak]
+                tile,
+                move |s: &gtk::Settings| {
+                    let colloid = s
+                        .gtk_icon_theme_name()
+                        .is_some_and(|name| name.starts_with("Colloid"));
+                    tile.set_icon_name(Some(if colloid {
+                        "download-symbolic"
+                    } else {
+                        "folder-download-symbolic"
+                    }));
+                }
+            );
+            update(&settings);
+            let id = settings.connect_gtk_icon_theme_name_notify(update);
+            let id = Cell::new(Some(id));
+            tile.connect_destroy(move |_| {
+                if let Some(id) = id.take() {
+                    settings.disconnect(id);
+                }
+            });
+        }
         tile.set_css_classes(&["tile", color]);
         row.append(&tile);
         row.append(&gtk::Label::new(Some(name)));
@@ -301,6 +411,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         .default_height(560)
         .build();
     win.add_css_class("grabbler");
+    crate::share::expire();
     let prefs = Settings::load();
     prefs.style(&win);
     let root = gtk::Box::new(Horizontal, 0);
@@ -313,7 +424,13 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     let panel = gtk::Box::new(Vertical, 13);
     panel.add_css_class("panel");
     panel.set_hexpand(true);
-    root.append(&panel);
+    let pages = gtk::Stack::builder()
+        .hexpand(true)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .build();
+    pages.add_named(&panel, Some("files"));
+    root.append(&pages);
     let nav = gtk::Box::new(Horizontal, 8);
     panel.append(&nav);
     let up = gtk::Button::from_icon_name("go-up-symbolic");
@@ -343,7 +460,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
     sorted.set_incremental(true);
     let selection: gtk::SelectionModel = if req.multiple {
-        gtk::MultiSelection::new(Some(sorted)).upcast()
+        gtk::MultiSelection::new(Some(sorted.clone())).upcast()
     } else {
         gtk::SingleSelection::builder()
             .model(&sorted)
@@ -378,6 +495,9 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     if !options.is_empty() {
         footer.append(&active);
     }
+    let share = gtk::Button::with_label("Share copy…");
+    share.set_tooltip_text(Some("Prepare a temporary copy (Ctrl+Shift+S)"));
+    footer.append(&share);
     let cancel = gtk::Button::with_label(if req.copy { "Close" } else { "Cancel" });
     footer.append(&cancel);
     let accept = gtk::Button::with_mnemonic(&req.accept);
@@ -401,6 +521,10 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     sources.dedup();
     sources.retain(|p| p != &home && p.is_dir());
     let b = Rc::new(Browser {
+        pages,
+        list: list.clone(),
+        sorted,
+        initial_scroll: Cell::new(false),
         dirs,
         selection,
         filter,
@@ -417,6 +541,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         filters: req.filters,
         prefs: Cell::new(prefs),
         preview: peek,
+        share,
         hidden: Cell::new(prefs.hidden),
         query: Default::default(),
         copy: req.copy,
@@ -466,8 +591,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         #[weak]
         hidden,
         move |_| {
-            settings::show(
-                &win,
+            let settings = settings::page(
                 b.prefs.get(),
                 clone!(
                     #[weak]
@@ -488,6 +612,35 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                     }
                 ),
             );
+            b.detail("Settings", &settings);
+        }
+    ));
+    b.share.connect_clicked(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |_| {
+            if let [info] = b.selected().as_slice()
+                && info.file_type() == gio::FileType::Regular
+            {
+                let page = crate::share::page(
+                    info,
+                    b.copy,
+                    b.filters.get(b.active.selected() as usize),
+                    clone!(
+                        #[weak]
+                        b,
+                        #[weak]
+                        win,
+                        move |output| {
+                            b.back();
+                            b.deliver(&win, vec![output]);
+                        }
+                    ),
+                );
+                b.detail("Share a copy", &page);
+            }
         }
     ));
     b.preview.connect_clicked(clone!(
@@ -553,6 +706,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                 .then_with(|| x.display_name().cmp(&y.display_name()))
                 .into()
         }
+    ));
+    b.sorted.connect_pending_notify(clone!(
+        #[weak]
+        b,
+        move |_| b.scroll_after_load()
     ));
     b.selection.connect_items_changed(clone!(
         #[weak]
@@ -644,8 +802,22 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         glib::Propagation::Proceed,
         move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            if b.pages.visible_child_name().as_deref() == Some("detail") {
+                if key == gdk::Key::Escape || (ctrl && key == gdk::Key::comma) {
+                    b.back();
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
             match key {
                 gdk::Key::Escape => win.close(),
+                gdk::Key::S | gdk::Key::s
+                    if ctrl
+                        && mods.contains(gdk::ModifierType::SHIFT_MASK)
+                        && b.share.is_sensitive() =>
+                {
+                    b.share.emit_clicked()
+                }
                 gdk::Key::comma if ctrl => config.emit_clicked(),
                 gdk::Key::space
                     if !ctrl
