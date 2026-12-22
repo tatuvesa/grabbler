@@ -7,12 +7,16 @@ use gtk::{
     prelude::*,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     fs::{self, File},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tempfile::TempDir;
@@ -50,6 +54,7 @@ struct Prepared {
     dir: TempDir,
     file: PathBuf,
     size: u64,
+    quality: Option<u8>,
 }
 
 impl Prepared {
@@ -161,7 +166,53 @@ fn prepare(root: &Path, source: &Path, mime: &str, opts: Options) -> Result<Prep
     if opts.encode() && size == 0 {
         return Err("Empty image output".into());
     }
-    Ok(Prepared { dir, file, size })
+    Ok(Prepared {
+        dir,
+        file,
+        size,
+        quality: opts.quality,
+    })
+}
+
+// Parse the decimal limit directly in bytes, without floating-point rounding.
+fn bytes(text: &str, mb: bool) -> Option<u64> {
+    let text = text.trim().replace(',', ".");
+    let (whole, frac) = text.split_once('.').unwrap_or((&text, ""));
+    let digits = if mb { 6 } else { 3 };
+    if frac.len() > digits
+        || !whole
+            .bytes()
+            .chain(frac.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = format!("{whole}{frac:0<digits$}").parse::<u64>().ok()?;
+    (value > 0).then_some(value)
+}
+
+// Always encode from the original. Keep the actual winning file so the size
+// checked here is the size handed to the receiving application.
+fn fit<T>(limit: u64, mut encode: impl FnMut(u8) -> Result<(u64, T), String>) -> Result<T, String> {
+    let mut best = None;
+    let (mut low, mut high) = (1, 100);
+    while low <= high {
+        let q = if high == 100 {
+            100
+        } else {
+            low + (high - low) / 2
+        };
+        let (size, candidate) = encode(q)?;
+        if size <= limit {
+            best = Some(candidate);
+            low = q + 1;
+        } else {
+            high = q - 1;
+        }
+    }
+    best.ok_or_else(|| {
+        "Too small for this image. Increase the target or reduce the dimensions.".into()
+    })
 }
 
 struct Editor {
@@ -171,12 +222,15 @@ struct Editor {
     filter: Option<gtk::FileFilter>,
     random: gtk::Switch,
     strip: gtk::Switch,
-    compress: gtk::Switch,
+    mode: gtk::DropDown,
+    target_row: gtk::Box,
+    target: gtk::Entry,
+    units: gtk::DropDown,
     quality: gtk::Scale,
     limit: gtk::DropDown,
     status: gtk::Label,
     confirm: gtk::Button,
-    generation: Cell<u64>,
+    generation: Arc<AtomicU64>,
     prepared: RefCell<Option<Prepared>>,
     send: Box<dyn Fn(gio::File)>,
 }
@@ -186,10 +240,7 @@ impl Editor {
         Options {
             random: self.random.is_active(),
             strip: self.strip.is_active(),
-            quality: self
-                .compress
-                .is_active()
-                .then(|| self.quality.value() as u8),
+            quality: (self.mode.selected() != 0).then(|| self.quality.value() as u8),
             limit: match self.limit.selected() {
                 1 => Some(1920),
                 2 => Some(1280),
@@ -204,18 +255,28 @@ impl Editor {
             (self.send)(copy.deliver());
             return;
         }
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.prepared.take();
         let opts = self.options();
-        self.quality.set_sensitive(opts.quality.is_some());
+        let targeted = self.mode.selected() == 2;
+        self.quality.set_visible(self.mode.selected() == 1);
+        self.target_row.set_visible(targeted);
+        self.confirm.set_sensitive(false);
+        let target = if targeted {
+            let Some(limit) = bytes(&self.target.text(), self.units.selected() == 1) else {
+                self.status.set_text("Enter a positive size in kB or MB.");
+                return;
+            };
+            Some(limit)
+        } else {
+            None
+        };
         let forced = opts.limit.is_some() || opts.quality.is_some();
         self.strip.set_sensitive(!forced);
         if forced && !opts.strip {
             self.strip.set_active(true);
             return;
         }
-        self.confirm.set_sensitive(false);
         if let Some(filter) = &self.filter {
             let candidate = gio::FileInfo::new();
             candidate.set_display_name(&opts.name(&self.source).to_string_lossy());
@@ -241,6 +302,8 @@ impl Editor {
         }
         self.status.set_text(if confirm {
             "Copying…"
+        } else if targeted {
+            "Finding the best JPEG quality…"
         } else {
             "Calculating size…"
         });
@@ -254,23 +317,50 @@ impl Editor {
             let decoder = crate::preview::decoder();
             let _slot = decoder.lock().await;
             let Some(editor) = weak.upgrade() else { return };
-            if editor.generation.get() != generation {
+            if editor.generation.load(Ordering::Relaxed) != generation {
                 return;
             }
             let source = editor.source.clone();
             let mime = editor.mime.clone();
+            let current = editor.generation.clone();
             drop(editor);
-            let result = gio::spawn_blocking(move || prepare(&cache(), &source, &mime, opts)).await;
+            let result = gio::spawn_blocking(move || {
+                let root = cache();
+                if let Some(limit) = target {
+                    fit(limit, |q| {
+                        if current.load(Ordering::Relaxed) != generation {
+                            return Err("Cancelled".into());
+                        }
+                        let copy = prepare(
+                            &root,
+                            &source,
+                            &mime,
+                            Options {
+                                quality: Some(q),
+                                ..opts
+                            },
+                        )?;
+                        Ok((copy.size, copy))
+                    })
+                } else {
+                    prepare(&root, &source, &mime, opts)
+                }
+            })
+            .await;
             let Some(editor) = weak.upgrade() else { return };
-            if editor.generation.get() != generation {
+            if editor.generation.load(Ordering::Relaxed) != generation {
                 return;
             }
             match result.unwrap_or_else(|_| Err("Could not prepare file".into())) {
                 Ok(copy) if confirm => (editor.send)(copy.deliver()),
                 Ok(copy) => {
                     let delta = 100. * copy.size as f64 / editor.size.max(1) as f64 - 100.;
+                    let detail = match (target, copy.quality) {
+                        (Some(_), Some(q)) => format!("JPEG quality {q}%"),
+                        _ => "Metadata stripped".to_owned(),
+                    };
                     editor.status.set_text(&format!(
-                        "{}  →  {} ({delta:+.0}%)  ·  Metadata stripped",
+                        "{}  →  {} ({delta:+.0}%)  ·  {detail}",
                         glib::format_size(editor.size),
                         glib::format_size(copy.size)
                     ));
@@ -296,7 +386,31 @@ pub fn page(
     body.add_css_class("preferences");
     let random = gtk::Switch::builder().active(true).build();
     let strip = gtk::Switch::new();
-    let compress = gtk::Switch::new();
+    let mode = gtk::DropDown::from_strings(&["Off", "Quality", "Target size"]);
+    let target_row = gtk::Box::new(Horizontal, 8);
+    let target = gtk::Entry::builder()
+        .text("10")
+        .width_chars(8)
+        .max_width_chars(12)
+        .input_purpose(gtk::InputPurpose::Number)
+        .max_length(15)
+        .build();
+    target.update_property(&[gtk::accessible::Property::Label("Maximum file size")]);
+    let units = gtk::DropDown::from_strings(&["kB", "MB"]);
+    units.set_selected(1);
+    units.set_tooltip_text(Some("1 kB = 1,000 bytes. 1 MB = 1,000,000 bytes."));
+    target_row.append(
+        &gtk::Label::builder()
+            .label("Maximum file size")
+            .hexpand(true)
+            .xalign(0.)
+            .build(),
+    );
+    target_row.append(&target);
+    target_row.append(&units);
+    target_row.set_margin_start(58);
+    target_row.set_margin_end(14);
+    target_row.set_margin_bottom(12);
     let quality = gtk::Scale::with_range(Horizontal, 1., 100., 1.);
     quality.set_value(82.);
     quality.set_draw_value(true);
@@ -340,26 +454,27 @@ pub fn page(
         sample.set_display_name("image.jpg");
         sample.set_content_type("image/jpeg");
         let allowed = filter.is_none_or(|f| f.match_(&sample));
-        compress.set_sensitive(allowed);
+        mode.set_sensitive(allowed);
         let note = if !allowed {
             "The current filter excludes JPEG"
         } else if mime == "image/png" {
             "Strips metadata and flattens transparency onto white"
         } else {
-            "Strips metadata. Higher quality usually means a larger file"
+            "Strips metadata and keeps the selected dimensions"
         };
         row(
             &group,
             "image-x-generic-symbolic",
             "orange",
-            "JPEG quality",
+            "JPEG compression",
             note,
-            &compress,
+            &mode,
         );
         quality.set_margin_start(16);
         quality.set_margin_end(16);
         quality.set_margin_bottom(8);
         group.append(&quality);
+        group.append(&target_row);
     }
     let action = gtk::Button::with_label(if copy { "Copy file" } else { "Use copy" });
     action.set_css_classes(&["confirm", "suggested-action"]);
@@ -396,23 +511,33 @@ pub fn page(
         filter: filter.cloned(),
         random,
         strip,
-        compress,
+        mode,
+        target,
+        target_row,
+        units,
         quality,
         limit,
         status,
         confirm: action,
-        generation: Cell::new(0),
+        generation: Default::default(),
         prepared: Default::default(),
         send: Box::new(send),
     });
-    for switch in [&editor.random, &editor.compress, &editor.strip] {
+    for switch in [&editor.random, &editor.strip] {
         switch.connect_active_notify(glib::clone!(
             #[weak]
             editor,
             move |_| editor.update(false)
         ));
     }
-    editor.limit.connect_selected_notify(glib::clone!(
+    for menu in [&editor.limit, &editor.mode, &editor.units] {
+        menu.connect_selected_notify(glib::clone!(
+            #[weak]
+            editor,
+            move |_| editor.update(false)
+        ));
+    }
+    editor.target.connect_changed(glib::clone!(
         #[weak]
         editor,
         move |_| editor.update(false)
@@ -429,7 +554,7 @@ pub fn page(
     ));
     editor.update(false);
     page.connect_destroy(move |_| {
-        editor.generation.set(editor.generation.get() + 1);
+        editor.generation.fetch_add(1, Ordering::Relaxed);
         editor.prepared.take();
     });
     page
@@ -438,6 +563,76 @@ pub fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn size_input_is_decimal_and_exact() {
+        assert_eq!(bytes("10", true), Some(10_000_000));
+        assert_eq!(bytes(" 0,125 ", true), Some(125_000));
+        assert_eq!(bytes(".001", false), Some(1));
+        for value in [
+            "",
+            "0",
+            "-1",
+            "1.0001",
+            "2.3.1",
+            "NaN",
+            "18446744073709551615",
+        ] {
+            assert_eq!(bytes(value, false), None);
+        }
+    }
+
+    #[test]
+    fn search_honours_exact_limits_and_stops_on_error() {
+        for n in 0..=101u64 {
+            let mut attempts = 0;
+            let result = fit(n, |q| {
+                attempts += 1;
+                Ok((u64::from(q), q))
+            });
+            assert!(attempts <= 8);
+            assert_eq!(result.ok(), (n > 0).then_some(n.min(100) as u8));
+        }
+        assert!(fit::<()>(10, |_| Err("cancelled".into())).is_err());
+    }
+
+    #[test]
+    fn target_delivers_the_measured_jpeg_and_discards_other_attempts() {
+        if Command::new("magick").arg("-version").output().is_err() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.png");
+        assert!(
+            Command::new("magick")
+                .args(["-size", "640x480", "gradient:"])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let original = fs::read(&source).unwrap();
+        let encode = |q| {
+            let opts = Options {
+                quality: Some(q),
+                random: true,
+                ..Default::default()
+            };
+            let copy = prepare(root.path(), &source, "image/png", opts)?;
+            Ok((copy.size, copy))
+        };
+        let maximum = encode(60).unwrap().0;
+        assert!(encode(100).unwrap().0 > maximum);
+        let copy = fit(maximum, encode).unwrap();
+        assert!(copy.size <= maximum);
+        let expected = copy.size;
+        let output = copy.deliver().path().unwrap();
+        assert_eq!(output.metadata().unwrap().len(), expected);
+        assert!(fs::read(output).unwrap().starts_with(&[0xff, 0xd8]));
+        assert!(fit(1, encode).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        assert_eq!(fs::read(source).unwrap(), original);
+    }
+
     #[test]
     fn random_copy_is_private_and_discarded_on_back() {
         let root = tempfile::tempdir().unwrap();

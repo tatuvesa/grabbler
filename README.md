@@ -34,7 +34,9 @@ Select one file and choose **Share copy…**. Grabbler prepares a separate local
 - **Random filename** generates a new name and keeps the extension. This alone leaves embedded metadata intact.
 - **Strip metadata** re-encodes a JPEG or PNG with ImageMagick, applies orientation and removes embedded profiles, tags and comments. Visible details in the pixels remain. Re-encoding can change colours and JPEG quality.
 - **Resize** limits the longest edge to 1920, 1280 or 800 pixels without enlarging small images.
-- **JPEG quality** runs from 1 to 100. The percentage controls encoder quality. The size readout measures the prepared file and shows how much its size changed. PNG transparency becomes white when converting to JPEG. Both resizing and JPEG conversion strip metadata.
+- **JPEG compression** offers manual **Quality** (1–100) or **Target size**. Both modes strip metadata and flatten PNG transparency onto white.
+
+To fit an upload limit, choose **Target size** and enter a maximum in kB or MB. For example, 10 MB means 10,000,000 bytes. Grabbler tries up to eight JPEG quality levels, shows the measured size and quality, and returns the same copy on confirmation. If the limit is too small, choose a smaller edge under **Resize** or raise the limit.
 
 On Arch install `imagemagick` for image processing. Press **Use copy** or **Copy file** to confirm. Grabbler never sends files over the network. A copy lives in a private directory under `$XDG_CACHE_HOME/grabbler/shares` (normally `~/.cache/grabbler/shares`). Grabbler clears copies older than 24 hours when a picker opens. Use these for sharing, since edits to a temporary file do not update the original.
 
