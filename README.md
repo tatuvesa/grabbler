@@ -2,6 +2,16 @@
 
 A small Rust and GTK4 file picker for Linux. Use it as a keyboard shortcut, a command-line picker, or an opt-in XDG Desktop Portal backend. Your file manager stays in place.
 
+## Screenshots
+
+![Grabbler’s Recent view with image thumbnails, file sizes and folder shortcuts](docs/screenshots/picker.png)
+
+| Share a copy | Settings |
+| --- | --- |
+| [![JPEG compression with a target file size and measured output size](docs/screenshots/share.png)](docs/screenshots/share.png) | [![Appearance, browsing, preview and performance settings inside the picker](docs/screenshots/settings.png)](docs/screenshots/settings.png) |
+
+*Grabbler 0.3.1 with the Colloid icon theme. The interface is still evolving.*
+
 ## Try it
 
 On Arch, install `base-devel`, `gtk4`, `glycin`, `adwaita-icon-theme` and a current stable Rust toolchain with Cargo. GTK 4.12 or newer is required. The portal integration also needs `xdg-desktop-portal`.
