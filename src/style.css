@@ -23,6 +23,9 @@
 .files row:selected { background: alpha(@theme_selected_bg_color,.24); color: @theme_fg_color; }
 .secondary { font-size: 12px; opacity: .7; }
 .panel button, .panel entry { border-radius: 10px; }
+.panel .linked > button { margin: 0; }
+.panel .linked > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-width: 0; }
+.panel .linked > button:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid alpha(@theme_fg_color, .1); }
 .confirm { min-width: 86px; font-weight: bold; }
 .compact .files row { padding: 3px 9px; }
 .compact .files row box box .secondary { font-size: 0; opacity: 0; }
@@ -39,6 +42,8 @@
 .teal .confirm, .teal switch:checked { background: #147461; color: white; }
 .square .files, .square .files row, .square .settings-card, .square button, .square .tile, .square entry { border-radius: 0; }
 .round .files, .round .files row, .round .settings-card, .round button, .round .tile, .round entry { border-radius: 18px; }
+.round .linked > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.round .linked > button:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .detail-head { margin: 16px 22px 4px; }
 .detail-head button { border-radius: 10px; }
 .share-footer { margin: 8px 22px 18px; }
