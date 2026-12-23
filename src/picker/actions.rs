@@ -19,19 +19,6 @@ fn change_name(folder: &Path, original: Option<&Path>, name: &str) -> std::io::R
 }
 
 impl Browser {
-    pub(super) fn travel(self: &Rc<Self>, forward: bool) {
-        let (from, to) = if forward {
-            (&self.future, &self.past)
-        } else {
-            (&self.past, &self.future)
-        };
-        let next = from.borrow_mut().pop();
-        if let Some(path) = next {
-            to.borrow_mut().push(self.current.borrow().clone());
-            self.load(path);
-        }
-    }
-
     pub(super) fn edit_name(self: &Rc<Self>, original: Option<PathBuf>) {
         let parent = match &original {
             Some(path) => path.parent().map(PathBuf::from),

@@ -167,3 +167,33 @@ choose("OpenFile", {},
        "key Down Return sleep 0.3 key Tab space Escape sleep 0.3 "
        "key ctrl+shift+f sleep 0.3 key Escape ctrl+f c l i p Return",
        ["Downloads/clip10.txt"])
+
+# A local URI with an escaped space must go to the location field, even when
+# image import is enabled. The caller's filter still applies in that folder.
+work = home / "Documents/Work files"
+work.mkdir(parents=True)
+(work / "sample.txt").write_text("ok")
+(work / "excluded.csv").write_text("no")
+clipboard.set_content(Gdk.ContentProvider.new_for_value(work.as_uri()))
+texts = {"multiple": variant("b", True),
+         "filters": variant("a(sa(us))", [("Text", [(0, "*.txt")])])}
+go = "key ctrl+l ctrl+v sleep 0.3 key Return sleep 0.6 "
+choose("OpenFile", texts, go + "key ctrl+a ctrl+Return", ["Documents/Work files/sample.txt"])
+
+# Enter opens a directory, and Escape from a bad location keeps the selection.
+clipboard.set_content(Gdk.ContentProvider.new_for_value("~/Documents/Wo"))
+choose("OpenFile", texts,
+       "key ctrl+l ctrl+v sleep 0.3 key Tab sleep 0.4 key Return sleep 0.6 "
+       "key Home ctrl+l slash b a d slash p a t h Return sleep 0.3 key Escape ctrl+Return",
+       ["Documents/Work files/sample.txt"])
+
+# Navigate away from a filtered multiselection and restore it by path.
+clipboard.set_content(Gdk.ContentProvider.new_for_value(str(work)))
+choose("OpenFile", texts, "key ctrl+f c l i p sleep 0.3 key alt+0 ctrl+a " + go +
+       "key alt+Left sleep 0.5 key ctrl+Return",
+       ["Downloads/clip2.txt", "Downloads/clip10.txt"])
+choose("OpenFile", texts, go + "key Home mousemove 400 250 click 8 sleep 0.5 "
+       "click 9 sleep 0.5 key ctrl+Return", ["Documents/Work files/sample.txt"])
+# The search entry regains focus and the previous query after going back.
+choose("OpenFile", texts, "key ctrl+f c l i p 2 sleep 0.3 " + go +
+       "key alt+Left sleep 0.6 key Return", ["Downloads/clip2.txt"])

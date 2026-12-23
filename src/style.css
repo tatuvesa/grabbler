@@ -1,6 +1,5 @@
 .grabbler { background: @theme_bg_color; color: @theme_fg_color; }
 .rail { background: alpha(@theme_fg_color, .045); padding: 18px 12px; }
-.brand { font-size: 19px; font-weight: 800; margin: 0 10px 16px; }
 .group { font-size: 11px; font-weight: 700; opacity: .67; margin: 14px 10px 5px; }
 .place { padding: 8px; border-radius: 12px; }
 .place.active { background: alpha(@theme_selected_bg_color,.20); }
@@ -50,3 +49,6 @@
 .filtered > button { background: alpha(@theme_selected_bg_color,.24); }
 .violet .filtered > button { background: alpha(#9874ee,.28); }
 .teal .filtered > button { background: alpha(#2abfa7,.26); }
+.crumbs button { padding: 3px 6px; min-width: 16px; }
+.crumbs .current { font-size: 15px; font-weight: 700; }
+.crumbs .separator { opacity: .5; }

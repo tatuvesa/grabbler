@@ -4,13 +4,13 @@ A small Rust and GTK4 file picker for Linux. Launch it as a standalone app to pa
 
 ## Screenshots
 
-![Grabbler’s Recent view with image thumbnails, file sizes and folder shortcuts](docs/screenshots/picker.png)
+![Grabbler 0.4.2 browsing its source folder with clickable breadcrumbs and a compact sidebar](docs/screenshots/picker.png)
 
 | Share a copy | Settings |
 | --- | --- |
 | [![JPEG compression with a target file size and measured output size](docs/screenshots/share.png)](docs/screenshots/share.png) | [![Appearance, browsing, preview and performance settings inside the picker](docs/screenshots/settings.png)](docs/screenshots/settings.png) |
 
-*Grabbler 0.3.1 with the Colloid icon theme. The interface is still evolving.*
+*The main picker shows 0.4.2 at 150% scaling with the Colloid icon theme. The Share and Settings screenshots show 0.3.1.*
 
 ## Try it
 
@@ -30,7 +30,9 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+V | Paste a clipboard image when browsing, or paste text in a text field |
-| Alt+Left / Alt+Right | Back / forward |
+| Ctrl+L | Edit the folder location |
+| Tab in the location field | Complete a folder name or cycle through matches |
+| Alt+Left / Alt+Right | Back / forward, also available on mouse buttons 8 and 9 |
 | F2 | Rename the selected item without overwriting an existing file |
 | Ctrl+Shift+N | Create a folder in the current directory |
 | Space | Preview one selected file, or close the preview |
@@ -47,6 +49,14 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Esc | Close or cancel |
 
 Right-click a row to copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
+
+## Navigate folders
+
+Click the parent folder in the toolbar to go up one level, or use the three-dot menu to jump to an earlier part of the path. Click the current folder name or press **Ctrl+L** to edit the location. The sidebar starts with Recent. In a narrow window the path gets its own row.
+
+Enter an absolute path, a path starting with `~/`, or a local URI such as `file:///tmp/Work%20files`. **Tab** completes folders on demand. For an already mounted drive, type the beginning of its display name and press **Tab**. Only mounts with a local path are available. If more than 64 folders match, type a longer prefix. **Enter** opens the folder and **Escape** cancels the edit.
+
+Back and Forward restore your search, keyboard focus, scroll position and selected files that still exist and match the current filters. Each window remembers up to 48 previous locations in memory. Closing it clears that history.
 
 ## Sort and filter
 
@@ -166,8 +176,8 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 
 #### Navigation and search
 
-- [ ] Extend Back and Forward history with mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
-- [ ] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
+- [x] Extend Back and Forward history with mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
+- [x] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
 - [ ] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
 - [ ] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
 - [x] Add sorting by name, modified time, size and type, with ascending/descending order, natural numeric sorting and an optional folders-first rule.
