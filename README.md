@@ -37,13 +37,26 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Ctrl+, | Open Settings in the current window |
 | Ctrl+Shift+S | Prepare a share copy of one selected file |
 | Ctrl+F | Search names in this view |
+| Ctrl+Shift+F | Open Sort and filter |
+| Alt+1 / Alt+2 / Alt+3 / Alt+4 | Images / Recordings / Documents / Archives |
+| Alt+0 | Clear the quick filter |
 | Enter in search | Pick the first match |
 | Alt+Up | Parent directory |
-| Ctrl+H | Toggle hidden files |
+| Ctrl+H | Toggle hidden files and unfinished downloads |
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
 
 Right-click a row to copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
+
+## Sort and filter
+
+![Grabbler 0.4.1 showing quick filters and sorting on Wayland](docs/screenshots/filters.png)
+
+Open the menu next to Search with **Ctrl+Shift+F**. A quick filter narrows the current folder or Recent list. Choose **Recordings** for audio and video. You can still navigate folders and search by name. When an app requests specific file types, both filters apply. **Alt+0** clears only the quick filter.
+
+**Automatic** lists the newest files first in Recent and sorts items in folders by name, with `clip2` before `clip10`. Choose **Name**, **Modified**, **Size** or **Type** to set a specific order. The arrow switches direction. Uncheck **Folders first** to mix files and folders. These choices last for the current picker window.
+
+Grabbler hides files ending in `.part` or `.crdownload` by default. Press **Ctrl+H** to show them. When a download finishes and its name changes, the list updates without selecting the new file.
 
 ## Paste a screenshot
 
@@ -157,9 +170,9 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 - [ ] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
 - [ ] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
 - [ ] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
-- [ ] Add sorting by name, modified time, size and type, with ascending/descending order, natural numeric sorting and an optional folders-first rule.
+- [x] Add sorting by name, modified time, size and type, with ascending/descending order, natural numeric sorting and an optional folders-first rule.
 - [ ] Add fuzzy matching with exact and prefix matches ranked first. Highlight matched characters and keep the selected result stable as more results arrive.
-- [ ] Add quick filters for images, recordings, documents and archives. Intersect them with the requesting app’s file filters.
+- [x] Add quick filters for images, recordings, documents and archives. Intersect them with the requesting app’s file filters.
 - [ ] Support queries such as `ext:png`, `size:<10MB` and `today`. Show active filters as removable chips and explain why a result is excluded.
 - [ ] Offer an explicit **Search subfolders** action. Stream results, cancel stale searches, skip symlink loops and avoid traversing network mounts without an explicit request.
 
@@ -167,7 +180,7 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 
 - [ ] Let users choose which folders feed Recent, including custom screenshot paths, OBS recordings, game clips and browser download folders. Offer a configurable item limit.
 - [ ] Distinguish files added recently from files modified recently. A download with an old embedded timestamp should still be easy to find.
-- [ ] Hide partial downloads such as `.part` and `.crdownload` by default. Update the list when a download finishes without moving the user’s selection.
+- [x] Hide partial downloads such as `.part` and `.crdownload` by default. Update the list when a download finishes without moving the user’s selection.
 - [ ] Group by Just now, Today, Yesterday and Earlier. Show the source folder and enough of the full path to distinguish identical filenames.
 - [ ] Add **Use newest compatible file** with a preview and explicit confirmation. Never attach a newly arrived file automatically.
 - [ ] Allow per-folder exclusions and a private mode that starts in a chosen folder with Recent and thumbnail generation disabled.

@@ -28,7 +28,7 @@ bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.R
                      "Response", None, None, 0, response)
 
 
-def choose(method, options, keys, expected, code=0):
+def choose(method, options, keys, expected, code=0, on_open=None):
     handle, = bus.call_sync(
         "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.FileChooser", method,
@@ -36,6 +36,8 @@ def choose(method, options, keys, expected, code=0):
     ).unpack()
     subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name",
                     "^GrabblerTest$", "windowfocus"], check=True)
+    if on_open:
+        on_open()
     # Keep dispatching GDK clipboard requests while sending keys.
     with subprocess.Popen(["xdotool", "sleep", "0.5", *keys.split()]) as driver:
         loop.run()
@@ -123,3 +125,45 @@ assert set(shares.iterdir()) == before, "Truncated PNG left a draft"
 clipboard.set_content(Gdk.ContentProvider.new_for_value("other"))
 choose("OpenFile", {}, paste + "key Escape ctrl+f ctrl+v sleep 0.3 key Return",
        ["Downloads/other.txt"])
+
+# Quick filters must only narrow the requesting app's filter.
+downloads = home / "Downloads"
+(downloads / "report.pdf").write_bytes(b"%PDF-1.7")
+(downloads / "report.txt").write_text("notes")
+(downloads / "report.zip").write_bytes(b"PK\x03\x04")
+reports = {"multiple": variant("b", True),
+           "filters": variant("a(sa(us))", [("Reports", [(0, "report*.txt"), (0, "*.zip")])])}
+result = choose("OpenFile", reports, "key alt+3 ctrl+a ctrl+Return", ["Downloads/report.txt"])
+assert result["current_filter"][0] == "Reports"
+choose("OpenFile", reports, "key alt+4 ctrl+a ctrl+Return", ["Downloads/report.zip"])
+choose("OpenFile", reports, "key alt+1 alt+0 ctrl+a ctrl+Return",
+       ["Downloads/report.zip", "Downloads/report.txt"])
+
+# Partial downloads are hidden by default. A completed download should appear
+# without changing which file Ctrl+Enter returns.
+for name in ["transfer.txt", "transfer.txt.part", "transfer.txt.crdownload"]:
+    (downloads / name).write_text("sample")
+transfers = {"filters": variant("a(sa(us))", [("Transfers", [(0, "transfer*")])]),
+             "multiple": variant("b", True)}
+choose("OpenFile", transfers, "key ctrl+a ctrl+Return", ["Downloads/transfer.txt"])
+choose("OpenFile", transfers, "key ctrl+h ctrl+a ctrl+Return",
+       ["Downloads/transfer.txt", "Downloads/transfer.txt.part", "Downloads/transfer.txt.crdownload"])
+
+
+def finish_download():
+    subprocess.run(["xdotool", "sleep", "0.5", "key", "Home", "sleep", "0.2"], check=True)
+    (downloads / "transfer.txt.part").rename(downloads / "transfer-new.txt")
+
+
+choose("OpenFile", transfers, "sleep 0.5 key ctrl+Return", ["Downloads/transfer.txt"],
+       on_open=finish_download)
+
+# Sort by name descending using only the keyboard. Search must take the
+# first visible result in this order, even after reopening the menu.
+for number in [10, 2]:
+    (downloads / f"clip{number}.txt").write_text("clip")
+choose("OpenFile", {},
+       "key ctrl+shift+f sleep 0.3 key Tab Tab Tab Tab Tab space sleep 0.3 "
+       "key Down Return sleep 0.3 key Tab space Escape sleep 0.3 "
+       "key ctrl+shift+f sleep 0.3 key Escape ctrl+f c l i p Return",
+       ["Downloads/clip10.txt"])

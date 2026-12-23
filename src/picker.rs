@@ -1,4 +1,5 @@
 mod actions;
+mod view;
 use crate::{
     Finish, Request, Selection, preview,
     settings::{self, Settings},
@@ -149,6 +150,9 @@ struct Browser {
     selection: gtk::SelectionModel,
     filter: gtk::CustomFilter,
     sorter: gtk::CustomSorter,
+    view: gtk::MenuButton,
+    kind: Cell<view::Kind>,
+    sort: Cell<view::Sort>,
     current: RefCell<Option<PathBuf>>,
     sources: Vec<PathBuf>,
     places: RefCell<Vec<(gtk::Button, Option<PathBuf>)>>,
@@ -322,14 +326,15 @@ impl Browser {
     fn load(self: &Rc<Self>, path: Option<PathBuf>) {
         self.prev.set_sensitive(!self.past.borrow().is_empty());
         self.next.set_sensitive(!self.future.borrow().is_empty());
-        self.create.set_sensitive(path.is_some());
+        self.create.set_visible(path.is_some());
+        self.up.set_visible(path.is_some());
         self.up
             .set_sensitive(path.as_ref().and_then(|p| p.parent()).is_some());
         self.heading.set_text(
             &path
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or("Recent files".into()),
+                .unwrap_or("Recent".into()),
         );
         for (button, target) in self.places.borrow().iter() {
             if *target == path {
@@ -528,14 +533,17 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         .build();
     pages.add_named(&panel, Some("files"));
     root.append(&pages);
-    let nav = gtk::Box::new(Horizontal, 8);
+    let nav = gtk::Box::new(Horizontal, 5);
     panel.append(&nav);
     let prev = gtk::Button::from_icon_name("go-previous-symbolic");
     let next = gtk::Button::from_icon_name("go-next-symbolic");
     prev.set_tooltip_text(Some("Back (Alt+Left)"));
     next.set_tooltip_text(Some("Forward (Alt+Right)"));
-    nav.append(&prev);
-    nav.append(&next);
+    let history = gtk::Box::new(Horizontal, 0);
+    history.add_css_class("linked");
+    history.append(&prev);
+    history.append(&next);
+    nav.append(&history);
     let up = gtk::Button::from_icon_name("go-up-symbolic");
     up.set_tooltip_text(Some("Parent folder (Alt+Up)"));
     nav.append(&up);
@@ -544,9 +552,16 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     heading.set_hexpand(true);
     nav.append(&heading);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search files"));
+    search.set_placeholder_text(Some("Search"));
     search.set_tooltip_text(Some("Search within this view (Ctrl+F)"));
+    search.set_width_chars(6);
+    search.set_max_width_chars(15);
     nav.append(&search);
+    let view = gtk::MenuButton::builder()
+        .icon_name("view-sort-ascending-symbolic")
+        .tooltip_text("Sort and filter (Ctrl+Shift+F)")
+        .build();
+    nav.append(&view);
     let create = gtk::Button::from_icon_name("folder-new-symbolic");
     create.set_tooltip_text(Some("New folder (Ctrl+Shift+N)"));
     nav.append(&create);
@@ -637,6 +652,9 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         selection,
         filter,
         sorter,
+        view,
+        kind: Default::default(),
+        sort: Default::default(),
         current: RefCell::new(None),
         sources,
         places: Default::default(),
@@ -660,6 +678,15 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         copy: req.copy,
         finish: RefCell::new(Some(finish)),
     });
+    b.view.set_create_popup_func(clone!(
+        #[weak]
+        b,
+        move |button| {
+            if button.popover().is_none() {
+                button.set_popover(Some(&b.view_menu()));
+            }
+        }
+    ));
     list.set_factory(Some(&rows(thumbs.clone(), &b)));
     b.context(&list, None);
     b.prev.connect_clicked(clone!(
@@ -726,6 +753,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     ));
     rail.append(&paste);
     let hidden = gtk::CheckButton::with_label("Hidden files");
+    hidden.set_tooltip_text(Some("Show hidden files and unfinished downloads (Ctrl+H)"));
     hidden.set_valign(gtk::Align::End);
     hidden.set_vexpand(true);
     hidden.set_margin_start(8);
@@ -808,23 +836,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         b,
         #[upgrade_or]
         false,
-        move |obj| {
-            let i = obj.downcast_ref::<gio::FileInfo>().unwrap();
-            if !b.hidden.get() && i.is_hidden() {
-                return false;
-            }
-            let allowed = match i.file_type() {
-                gio::FileType::Directory => b.current.borrow().is_some(),
-                gio::FileType::Regular => b
-                    .filters
-                    .get(b.active.selected() as usize)
-                    .is_none_or(|f| f.match_(i)),
-                _ => false,
-            };
-            let query = b.query.borrow();
-            allowed
-                && (query.is_empty() || i.display_name().to_lowercase().contains(query.as_str()))
-        }
+        move |obj| b.visible(obj.downcast_ref::<gio::FileInfo>().unwrap())
     ));
     b.sorter.set_sort_func(clone!(
         #[weak]
@@ -834,15 +846,9 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         move |x, y| {
             let x = x.downcast_ref::<gio::FileInfo>().unwrap();
             let y = y.downcast_ref::<gio::FileInfo>().unwrap();
-            let order = if b.current.borrow().is_none() {
-                y.attribute_uint64("time::modified")
-                    .cmp(&x.attribute_uint64("time::modified"))
-            } else {
-                (y.file_type() == gio::FileType::Directory)
-                    .cmp(&(x.file_type() == gio::FileType::Directory))
-            };
-            order
-                .then_with(|| x.display_name().cmp(&y.display_name()))
+            b.sort
+                .get()
+                .compare(x, y, b.current.borrow().is_none())
                 .into()
         }
     ));
@@ -942,6 +948,19 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let detail = b.pages.visible_child_name().as_deref() == Some("detail");
+            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+            if !detail
+                && alt
+                && !ctrl
+                && let Some(n) = key.to_unicode().and_then(|c| c.to_digit(10))
+                && n <= 4
+            {
+                b.quick_filter(n as usize);
+                return glib::Propagation::Stop;
+            }
+            if b.view.is_active() {
+                return glib::Propagation::Proceed;
+            }
             if ctrl
                 && key == gdk::Key::v
                 && b.prefs.get().paste
@@ -958,8 +977,12 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                 }
                 return glib::Propagation::Proceed;
             }
-            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
             match key {
+                gdk::Key::F | gdk::Key::f
+                    if ctrl && mods.contains(gdk::ModifierType::SHIFT_MASK) =>
+                {
+                    b.view.popup()
+                }
                 gdk::Key::Left if alt => b.travel(false),
                 gdk::Key::Right if alt => b.travel(true),
                 gdk::Key::N | gdk::Key::n
