@@ -53,6 +53,8 @@ impl Browser {
         ok.add_css_class("suggested-action");
         body.append(&ok);
         self.detail(title, &body);
+        self.detail_path
+            .replace(Some(original.clone().unwrap_or_else(|| folder.clone())));
         entry.grab_focus();
         entry.select_region(0, -1);
         entry.connect_activate(clone!(
@@ -139,6 +141,7 @@ impl Browser {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         self.detail("Properties", &scroll);
+        self.detail_path.replace(Some(path));
     }
 
     fn launch(&self, target: gio::File, reveal: bool) {
@@ -219,6 +222,21 @@ impl Browser {
                 if let Some(info) = info {
                     let target = file(&info);
                     let path = target.path().unwrap();
+                    if info.file_type() == gio::FileType::Directory {
+                        let title = if b.is_pinned(&path) {
+                            "Unpin from sidebar"
+                        } else {
+                            "Pin to sidebar"
+                        };
+                        add(
+                            title,
+                            Box::new(clone!(
+                                #[strong]
+                                path,
+                                move |b| b.toggle_pin(path.clone())
+                            )),
+                        );
+                    }
                     add(
                         "Open with default app",
                         Box::new(clone!(
@@ -256,6 +274,13 @@ impl Browser {
                         Box::new(move |b| b.edit_name(Some(path.clone()))),
                     );
                     add("Properties", Box::new(move |b| b.properties(&info)));
+                } else if let Some(current) = b.current.borrow().clone() {
+                    let title = if b.is_pinned(&current) {
+                        "Unpin current folder"
+                    } else {
+                        "Pin current folder"
+                    };
+                    add(title, Box::new(move |b| b.toggle_pin(current.clone())));
                 }
                 if b.current.borrow().is_some() {
                     add("New folder", Box::new(|b| b.edit_name(None)));

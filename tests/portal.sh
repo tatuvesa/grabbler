@@ -17,4 +17,4 @@ cp data/grabbler.portal "$lab/portals/"
 printf '[preferred]\ndefault=grabbler\n' > "$lab/portals/portals.conf"
 service=org.freedesktop.impl.portal.desktop.grabbler.service
 sed "s|/usr/bin/grabbler|\"$binary\"|" "data/$service" > "$lab/data/dbus-1/services/$service"
-timeout 110 xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- python tests/portal.py
+timeout 140 xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- python tests/portal.py

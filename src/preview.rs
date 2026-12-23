@@ -58,6 +58,9 @@ async fn render(
         return Err("Preview closed".into());
     }
     let path = file.path().ok_or("Only local files can be previewed")?;
+    if !path.exists() {
+        return Err("File is no longer available".into());
+    }
     let uri = file.uri();
     let size = size.to_string();
     let args: Vec<&OsStr> = match kind {
@@ -122,7 +125,13 @@ async fn render(
         .ok()
         .and_then(|(out, _)| out)
         .filter(|_| process.is_successful())
-        .ok_or("Preview unavailable")?;
+        .ok_or_else(|| {
+            if !path.exists() {
+                "File is no longer available".into()
+            } else {
+                "Preview unavailable".to_string()
+            }
+        })?;
     gdk::Texture::from_bytes(&bytes).map_err(|_| "Preview unavailable".into())
 }
 
@@ -261,7 +270,7 @@ fn read_excerpt(file: impl Read) -> Option<String> {
     Some(text)
 }
 
-pub fn show(parent: &gtk::Window, info: gio::FileInfo, size: u32) {
+pub fn show(parent: &gtk::Window, info: gio::FileInfo, size: u32) -> gtk::Window {
     let win = gtk::Window::builder()
         .title("Preview")
         .default_width(700)
@@ -332,6 +341,85 @@ pub fn show(parent: &gtk::Window, info: gio::FileInfo, size: u32) {
     win.add_controller(keys);
     win.present();
     let target = file(&info);
+    let gone = Rc::new(Cell::new(false));
+    let content_slot: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
+    let mark_gone = {
+        let gone = gone.clone();
+        let body = body.downgrade();
+        let status = status.downgrade();
+        let footer = footer.downgrade();
+        let content_slot = content_slot.clone();
+        move |msg: &str| {
+            if gone.replace(true) {
+                return;
+            }
+            let (Some(body), Some(footer)) = (body.upgrade(), footer.upgrade()) else {
+                return;
+            };
+            if let Some(widget) = content_slot.take() {
+                body.remove(&widget);
+            }
+            if let Some(status) = status.upgrade() {
+                if status.parent().is_none() {
+                    body.insert_child_after(&status, footer.prev_sibling().as_ref());
+                }
+                status.set_text(msg);
+            } else {
+                let notice = gtk::Label::builder().label(msg).vexpand(true).build();
+                body.insert_child_after(&notice, footer.prev_sibling().as_ref());
+            }
+        }
+    };
+    let file_monitor = target
+        .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+        .ok();
+    if let Some(mon) = &file_monitor {
+        let on_gone = mark_gone.clone();
+        mon.connect_changed(move |_, _, _, event| {
+            if matches!(
+                event,
+                gio::FileMonitorEvent::Deleted
+                    | gio::FileMonitorEvent::Unmounted
+                    | gio::FileMonitorEvent::MovedOut
+            ) {
+                let msg = if event == gio::FileMonitorEvent::Unmounted {
+                    "Drive was disconnected"
+                } else {
+                    "File is no longer available"
+                };
+                on_gone(msg);
+            }
+        });
+    }
+    let vol_monitor = gio::VolumeMonitor::get();
+    let target_path = target.path();
+    let mut vol_ids = Vec::new();
+    if let Some(path) = target_path {
+        let p = path.clone();
+        let on_gone = mark_gone.clone();
+        vol_ids.push(vol_monitor.connect_mount_pre_unmount(move |_, mount| {
+            if mount.root().path().is_some_and(|root| p.starts_with(root)) {
+                on_gone("Drive was disconnected");
+            }
+        }));
+        let p = path;
+        let on_gone = mark_gone;
+        vol_ids.push(vol_monitor.connect_mount_removed(move |_, mount| {
+            if mount.root().path().is_some_and(|root| p.starts_with(root)) {
+                on_gone("Drive was disconnected");
+            }
+        }));
+    }
+    let vol_ids = RefCell::new(vol_ids);
+    win.connect_destroy(move |_| {
+        if let Some(mon) = &file_monitor {
+            mon.cancel();
+        }
+        for id in vol_ids.borrow_mut().drain(..) {
+            vol_monitor.disconnect(id);
+        }
+    });
+
     let weak = body.downgrade();
     let message = status.downgrade();
     let owner = win.downgrade();
@@ -339,44 +427,53 @@ pub fn show(parent: &gtk::Window, info: gio::FileInfo, size: u32) {
         let result = match what {
             Kind::Text => {
                 let path = target.path().unwrap_or_default();
-                gio::spawn_blocking(move || excerpt(&path))
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|text| {
-                        let view = gtk::TextView::builder()
-                            .editable(false)
-                            .monospace(true)
-                            .wrap_mode(gtk::WrapMode::WordChar)
-                            .left_margin(12)
-                            .right_margin(12)
-                            .top_margin(12)
-                            .bottom_margin(12)
-                            .build();
-                        view.buffer().set_text(&text);
-                        gtk::ScrolledWindow::builder()
-                            .child(&view)
-                            .build()
-                            .upcast::<gtk::Widget>()
-                    })
-                    .ok_or("Cannot preview this text".to_owned())
+                gio::spawn_blocking(move || {
+                    if !path.exists() {
+                        Err("File is no longer available".to_owned())
+                    } else {
+                        excerpt(&path).ok_or_else(|| "Cannot preview this text".to_owned())
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| Err("Cannot preview this text".to_owned()))
+                .map(|text| {
+                    let view = gtk::TextView::builder()
+                        .editable(false)
+                        .monospace(true)
+                        .wrap_mode(gtk::WrapMode::WordChar)
+                        .left_margin(12)
+                        .right_margin(12)
+                        .top_margin(12)
+                        .bottom_margin(12)
+                        .build();
+                    view.buffer().set_text(&text);
+                    gtk::ScrolledWindow::builder()
+                        .child(&view)
+                        .build()
+                        .upcast::<gtk::Widget>()
+                })
             }
             Kind::Other => Err("No preview for this file type".to_owned()),
             _ => render(target, what, size, Some(owner))
                 .await
                 .map(|tex| gtk::Picture::for_paintable(&tex).upcast()),
         };
+        if gone.get() {
+            return;
+        }
         if let (Some(body), Some(status)) = (weak.upgrade(), message.upgrade()) {
             match result {
                 Ok(widget) => {
                     widget.set_vexpand(true);
                     body.insert_child_after(&widget, Some(&status));
                     body.remove(&status);
+                    content_slot.replace(Some(widget));
                 }
                 Err(e) => status.set_text(&e),
             }
         }
     });
+    win
 }
 
 #[cfg(test)]

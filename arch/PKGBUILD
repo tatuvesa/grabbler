@@ -1,6 +1,6 @@
 # Local checkout build. Run makepkg from this directory.
 pkgname=grabbler
-pkgver=0.4.2
+pkgver=0.4.3
 pkgrel=1
 pkgdesc='GTK4 file picker and XDG FileChooser backend'
 arch=('x86_64')

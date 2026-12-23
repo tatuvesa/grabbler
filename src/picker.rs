@@ -1,5 +1,6 @@
 mod actions;
 mod navigation;
+mod places;
 mod view;
 use crate::{
     Finish, Request, Selection, preview,
@@ -157,8 +158,11 @@ struct Browser {
     sort: Cell<view::Sort>,
     current: RefCell<Option<PathBuf>>,
     sources: Vec<PathBuf>,
-    places: RefCell<Vec<(gtk::Button, Option<PathBuf>)>>,
+    places: places::Places,
     nav: navigation::Navigation,
+    notice: RefCell<Option<String>>,
+    detail_path: RefCell<Option<PathBuf>>,
+    preview_state: RefCell<Option<(glib::WeakRef<gtk::Window>, PathBuf)>>,
     status: gtk::Label,
     search: gtk::SearchEntry,
     prev: gtk::Button,
@@ -179,6 +183,7 @@ struct Browser {
 impl Browser {
     fn back(&self) {
         self.pasting.set(false);
+        self.detail_path.take();
         if let Some(task) = self.reading.take() {
             task.abort();
         }
@@ -186,20 +191,15 @@ impl Browser {
             self.pages.set_visible_child_name("files");
             self.pages.remove(&page);
             self.list.grab_focus();
-            for (button, target) in self.places.borrow().iter() {
-                if *target == *self.current.borrow() {
-                    button.add_css_class("active");
-                }
-            }
+            self.places
+                .sync_active(self.current.borrow().as_deref(), false);
         }
     }
 
     fn detail(self: &Rc<Self>, title: &str, content: &impl IsA<gtk::Widget>) -> gtk::Box {
         self.cancel_location();
         self.back();
-        for (button, _) in self.places.borrow().iter() {
-            button.remove_css_class("active");
-        }
+        self.places.clear_active();
         let page = gtk::Box::new(Vertical, 0);
         let head = gtk::Box::new(Horizontal, 10);
         head.add_css_class("detail-head");
@@ -307,16 +307,11 @@ impl Browser {
 
     fn load(self: &Rc<Self>, path: Option<PathBuf>) {
         self.update_path(path.as_deref());
-        for (button, target) in self.places.borrow().iter() {
-            if *target == path {
-                button.add_css_class("active")
-            } else {
-                button.remove_css_class("active")
-            }
-        }
+        self.places.sync_active(path.as_deref(), false);
         self.initial_scroll.set(false);
         self.dirs.remove_all();
         self.current.replace(path.clone());
+        self.watch_directory(path.as_deref());
         self.restore_query();
         self.filter.changed(gtk::FilterChange::Different);
         self.sorter.changed(gtk::SorterChange::Different);
@@ -365,25 +360,34 @@ impl Browser {
             .set_sensitive(selected.len() == 1 && folders == 0);
         self.accept
             .set_sensitive(!selected.is_empty() && (folders == 0 || selected.len() == 1));
-        let text = match selected.len() {
-            0 if count == 0 => {
-                let dirs = self
-                    .dirs
-                    .iter::<gtk::DirectoryList>()
-                    .flatten()
-                    .collect::<Vec<_>>();
-                if dirs.iter().any(|d| d.is_loading()) {
-                    "Loading…".into()
-                } else if let Some(e) = dirs.iter().find_map(|d| d.error()) {
-                    e.message().to_string()
-                } else {
-                    "No matching files".into()
+        if !selected.is_empty() {
+            self.notice.take();
+        }
+        let text = if selected.is_empty()
+            && let Some(note) = self.notice.borrow().clone()
+        {
+            note
+        } else {
+            match selected.len() {
+                0 if count == 0 => {
+                    let dirs = self
+                        .dirs
+                        .iter::<gtk::DirectoryList>()
+                        .flatten()
+                        .collect::<Vec<_>>();
+                    if dirs.iter().any(|d| d.is_loading()) {
+                        "Loading…".into()
+                    } else if let Some(e) = dirs.iter().find_map(|d| d.error()) {
+                        e.message().to_string()
+                    } else {
+                        "No matching files".into()
+                    }
                 }
+                0 => format!("{count} items"),
+                1 => selected[0].display_name().to_string(),
+                _ if folders > 0 => "Choose files or open one folder".into(),
+                n => format!("{n} selected"),
             }
-            0 => format!("{count} items"),
-            1 => selected[0].display_name().to_string(),
-            _ if folders > 0 => "Choose files or open one folder".into(),
-            n => format!("{n} selected"),
         };
         self.status.set_text(&text);
     }
@@ -464,11 +468,14 @@ impl Browser {
         }
         tile.set_css_classes(&["tile", color]);
         row.append(&tile);
-        row.append(&gtk::Label::new(Some(name)));
+        let title = label(name, "");
+        title.set_hexpand(true);
+        row.append(&title);
         button.set_child(Some(&row));
-        self.places
-            .borrow_mut()
-            .push((button.clone(), path.clone()));
+        if let Some(p) = &path {
+            button.set_tooltip_text(Some(&p.display().to_string()));
+        }
+        self.places.record_fixed(button.clone(), path.clone());
         button.connect_clicked(clone!(
             #[weak(rename_to=b)]
             self,
@@ -490,10 +497,21 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     prefs.style(&win);
     let root = gtk::Box::new(Horizontal, 0);
     win.set_child(Some(&root));
-    let rail = gtk::Box::new(Vertical, 3);
+    let rail = gtk::Box::new(Vertical, 2);
     rail.add_css_class("rail");
-    rail.set_width_request(176);
+    rail.set_hexpand(false);
+    rail.set_width_request(184);
     root.append(&rail);
+    let rail_items = gtk::Box::new(Vertical, 2);
+    let rail_scroll = gtk::ScrolledWindow::builder()
+        .child(&rail_items)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(false)
+        .hexpand(false)
+        .vexpand(true)
+        .css_classes(["rail-scroll"])
+        .build();
+    rail.append(&rail_scroll);
     let panel = gtk::Box::new(Vertical, 13);
     panel.add_css_class("panel");
     panel.set_hexpand(true);
@@ -613,18 +631,17 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     footer.append(&accept);
 
     let home = glib::home_dir();
-    let special =
-        |d: Dir, fallback: &str| glib::user_special_dir(d).unwrap_or_else(|| home.join(fallback));
-    let downloads = special(Dir::Downloads, "Downloads");
-    let pictures = special(Dir::Pictures, "Pictures");
-    let videos = special(Dir::Videos, "Videos");
-    let shots = pictures.join("Screenshots");
-    let mut sources = vec![
-        downloads.clone(),
-        pictures.clone(),
-        shots.clone(),
-        videos.clone(),
-    ];
+    let downloads = places::special_dir(&home, Dir::Downloads, Some("Downloads"));
+    let pictures = places::special_dir(&home, Dir::Pictures, Some("Pictures"));
+    let videos = places::special_dir(&home, Dir::Videos, Some("Videos"));
+    let shots = pictures
+        .as_ref()
+        .map(|p| p.join("Screenshots"))
+        .filter(|p| p != &home && p.is_dir());
+    let mut sources: Vec<PathBuf> = [downloads.clone(), pictures.clone(), shots, videos]
+        .into_iter()
+        .flatten()
+        .collect();
     sources.sort();
     sources.dedup();
     sources.retain(|p| p != &home && p.is_dir());
@@ -644,8 +661,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         sort: Default::default(),
         current: RefCell::new(None),
         sources,
-        places: Default::default(),
+        places: places::Places::new(),
         nav: navigation,
+        notice: Default::default(),
+        detail_path: Default::default(),
+        preview_state: Default::default(),
         status,
         search,
         prev,
@@ -690,35 +710,24 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         move |_| b.edit_name(None)
     ));
     b.place(
-        &rail,
+        &rail_items,
         "Recent",
         "document-open-recent-symbolic",
         "lavender",
         None,
     );
-    rail.append(&label("PLACES", "group"));
-    for (name, icon, color, path) in [
-        ("Home", "user-home-symbolic", "mint", home.clone()),
-        (
-            "Downloads",
-            "folder-download-symbolic",
-            "blue",
-            downloads.clone(),
-        ),
-        (
-            "Documents",
-            "folder-documents-symbolic",
-            "orange",
-            special(Dir::Documents, "Documents"),
-        ),
-        ("Pictures", "folder-pictures-symbolic", "pink", pictures),
-        ("Screenshots", "camera-photo-symbolic", "lavender", shots),
-        ("Videos", "folder-videos-symbolic", "green", videos),
-    ] {
-        if path.is_dir() {
-            b.place(&rail, name, icon, color, Some(path));
-        }
+    rail_items.append(&label("PLACES", "group"));
+    for entry in places::xdg_places(&home) {
+        b.place(
+            &rail_items,
+            &entry.name,
+            entry.icon,
+            entry.color,
+            Some(entry.path),
+        );
     }
+    b.places.attach_sections(&rail_items);
+    b.bind_places(&win);
     let paste = gtk::Button::new();
     paste.set_css_classes(&["flat", "place"]);
     paste.set_tooltip_text(Some("Paste image (Ctrl+V)"));
@@ -739,9 +748,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     rail.append(&paste);
     let hidden = gtk::CheckButton::with_label("Hidden files");
     hidden.set_tooltip_text(Some("Show hidden files and unfinished downloads (Ctrl+H)"));
-    hidden.set_valign(gtk::Align::End);
-    hidden.set_vexpand(true);
     hidden.set_margin_start(8);
+    hidden.set_margin_top(4);
     rail.append(&hidden);
     hidden.set_active(prefs.hidden);
     config.connect_clicked(clone!(
@@ -790,8 +798,10 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             if let [info] = b.selected().as_slice()
                 && info.file_type() == gio::FileType::Regular
             {
+                let path = file(info).path();
                 let page = b.share_page(&win, crate::share::Source::File(info));
                 b.detail("Share a copy", &page);
+                b.detail_path.replace(path);
             }
         }
     ));
@@ -804,7 +814,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             if let [info] = b.selected().as_slice()
                 && info.file_type() == gio::FileType::Regular
             {
-                preview::show(&win, info.clone(), b.prefs.get().size());
+                let preview_win = preview::show(&win, info.clone(), b.prefs.get().size());
+                if let Some(path) = file(info).path() {
+                    b.preview_state
+                        .replace(Some((preview_win.downgrade(), path)));
+                }
             }
         }
     ));
@@ -944,13 +958,23 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                 return glib::Propagation::Proceed;
             }
             if ctrl
-                && key == gdk::Key::v
+                && !alt
+                && !mods.contains(gdk::ModifierType::SHIFT_MASK)
+                && matches!(key, gdk::Key::v | gdk::Key::V)
                 && b.prefs.get().paste
                 && (!detail || b.pasting.get())
-                && !gtk::prelude::GtkWindowExt::focus(&win).is_some_and(|w| w.is::<gtk::Editable>())
             {
-                b.paste(&win);
-                return glib::Propagation::Stop;
+                let editable = gtk::prelude::GtkWindowExt::focus(&win)
+                    .is_some_and(|w| w.is::<gtk::Editable>());
+                let clipboard = win.clipboard();
+                let formats = clipboard.formats();
+                if !editable
+                    || crate::clipboard::has_direct_image(&clipboard)
+                    || crate::clipboard::has_files(&formats)
+                {
+                    b.paste(&win);
+                    return glib::Propagation::Stop;
+                }
             }
             if detail {
                 if key == gdk::Key::Escape || (ctrl && key == gdk::Key::comma) {
@@ -966,6 +990,13 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                     b.view.popup()
                 }
                 gdk::Key::l if ctrl => b.edit_location(),
+                gdk::Key::d | gdk::Key::D
+                    if ctrl && !alt && !mods.contains(gdk::ModifierType::SHIFT_MASK) =>
+                {
+                    if let Some(path) = b.current.borrow().clone() {
+                        b.toggle_pin(path);
+                    }
+                }
                 gdk::Key::Left if alt => b.travel(false),
                 gdk::Key::Right if alt => b.travel(true),
                 gdk::Key::N | gdk::Key::n
@@ -1018,12 +1049,13 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     win.add_controller(keys);
     gtk::prelude::GtkWindowExt::set_focus(&win, Some(&list));
     b.load(req.folder.or_else(|| match prefs.start {
-        2 if downloads.is_dir() => Some(downloads),
-        1 | 2 => Some(home),
+        2 => downloads.or(Some(home)),
+        1 => Some(home),
         _ => b.sources.is_empty().then_some(home),
     }));
     win.connect_close_request(move |_| {
         b.back();
+        b.places.disconnect();
         if let Some(done) = b.finish.take() {
             done(None);
         }

@@ -118,6 +118,7 @@ impl Browser {
 
     pub(super) fn navigate(self: &Rc<Self>, path: Option<PathBuf>) {
         self.cancel_location();
+        self.notice.take();
         let same = *self.current.borrow() == path;
         self.back();
         if same {
@@ -138,13 +139,28 @@ impl Browser {
 
     pub(super) fn travel(self: &Rc<Self>, forward: bool) {
         self.cancel_location();
+        self.notice.take();
         let (from, to) = if forward {
             (&self.nav.future, &self.nav.past)
         } else {
             (&self.nav.past, &self.nav.future)
         };
-        let Some(visit) = from.borrow_mut().pop_back() else {
-            return;
+        let mut skipped = false;
+        let visit = loop {
+            let Some(candidate) = from.borrow_mut().pop_back() else {
+                if skipped {
+                    self.status
+                        .set_text("Previous folder is no longer available");
+                    self.prev.set_sensitive(!self.nav.past.borrow().is_empty());
+                    self.next
+                        .set_sensitive(!self.nav.future.borrow().is_empty());
+                }
+                return;
+            };
+            if candidate.path.as_ref().is_none_or(|p| p.is_dir()) {
+                break candidate;
+            }
+            skipped = true;
         };
         to.borrow_mut().push_back(self.snapshot());
         let path = visit.path.clone();

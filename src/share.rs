@@ -195,6 +195,7 @@ pub enum Source<'a> {
 
 struct Paste {
     draft: RefCell<Option<Draft>>,
+    format: crate::clipboard::Format,
     name: gtk::Entry,
     extension: gtk::Label,
 }
@@ -213,7 +214,8 @@ impl Paste {
         fields.append(
             &gtk::Label::builder()
                 .label(format!(
-                    "{w} × {h} px   ·   PNG   ·   {}",
+                    "{w} × {h} px   ·   {}   ·   {}",
+                    image.format.label(),
                     glib::format_size(image.size)
                 ))
                 .xalign(0.)
@@ -222,12 +224,12 @@ impl Paste {
         );
         let line = gtk::Box::new(Horizontal, 6);
         let name = gtk::Entry::builder()
-            .text("Screenshot")
+            .text(&image.stem)
             .hexpand(true)
             .max_length(250)
             .build();
         name.update_property(&[gtk::accessible::Property::Label("Image name")]);
-        let extension = gtk::Label::new(Some(".png"));
+        let extension = gtk::Label::new(Some(&format!(".{}", image.format.extension())));
         line.append(&name);
         line.append(&extension);
         fields.append(&line);
@@ -235,6 +237,7 @@ impl Paste {
         body.append(&summary);
         Self {
             draft: RefCell::new(Some(image.draft)),
+            format: image.format,
             name,
             extension,
         }
@@ -260,14 +263,16 @@ impl Paste {
         {
             return None;
         }
-        let suffix = if !jpeg {
-            ".png"
-        } else if matches_filter(filter, Path::new(&format!("{stem}.jpg")), "image/jpeg") {
-            ".jpg"
+        let suffix = if jpeg || self.format == crate::clipboard::Format::Jpeg {
+            if matches_filter(filter, Path::new(&format!("{stem}.jpg")), "image/jpeg") {
+                ".jpg".to_owned()
+            } else {
+                ".jpeg".to_owned()
+            }
         } else {
-            ".jpeg"
+            format!(".{}", self.format.extension())
         };
-        self.extension.set_text(suffix);
+        self.extension.set_text(&suffix);
         Some(PathBuf::from(format!("{stem}{suffix}")))
     }
 }
@@ -381,7 +386,10 @@ impl Editor {
                 }
                 (self.send)(draft.deliver());
             } else {
-                self.status.set_text("Original PNG and metadata retained");
+                self.status.set_text(&format!(
+                    "Original {} and metadata retained",
+                    paste.format.label()
+                ));
                 self.confirm.set_sensitive(true);
             }
             return;
@@ -487,7 +495,7 @@ pub fn page(
         ),
         Source::Clipboard(image) => (
             image.draft.path.clone(),
-            "image/png".to_owned(),
+            image.format.mime().to_owned(),
             image.size,
             "Sharing options".to_owned(),
             Some(Paste::new(&body, image)),

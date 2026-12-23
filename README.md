@@ -4,13 +4,13 @@ A small Rust and GTK4 file picker for Linux. Launch it as a standalone app to pa
 
 ## Screenshots
 
-![Grabbler 0.4.2 browsing its source folder with clickable breadcrumbs and a compact sidebar](docs/screenshots/picker.png)
+![Grabbler 0.4.3 browsing its source folder with clickable breadcrumbs and sidebar bookmarks](docs/screenshots/picker.png)
 
 | Share a copy | Settings |
 | --- | --- |
 | [![JPEG compression with a target file size and measured output size](docs/screenshots/share.png)](docs/screenshots/share.png) | [![Appearance, browsing, preview and performance settings inside the picker](docs/screenshots/settings.png)](docs/screenshots/settings.png) |
 
-*The main picker shows 0.4.2 at 150% scaling with the Colloid icon theme. The Share and Settings screenshots show 0.3.1.*
+*The main picker shows 0.4.3 at 150% scaling with the Colloid icon theme. The Share and Settings screenshots show 0.3.1.*
 
 ## Try it
 
@@ -29,8 +29,9 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+V | Paste a clipboard image when browsing, or paste text in a text field |
+| Ctrl+V | Paste a clipboard image or copied image file (plain text still pastes into text fields) |
 | Ctrl+L | Edit the folder location |
+| Ctrl+D | Pin or unpin the current folder in the sidebar |
 | Tab in the location field | Complete a folder name or cycle through matches |
 | Alt+Left / Alt+Right | Back / forward, also available on mouse buttons 8 and 9 |
 | F2 | Rename the selected item without overwriting an existing file |
@@ -48,11 +49,15 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
 
-Right-click a row to copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
+Right-click a row to pin a folder, copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
 
 ## Navigate folders
 
-Click the parent folder in the toolbar to go up one level, or use the three-dot menu to jump to an earlier part of the path. Click the current folder name or press **Ctrl+L** to edit the location. The sidebar starts with Recent. In a narrow window the path gets its own row.
+Click the parent folder in the toolbar to go up one level, or use the three-dot menu to jump to an earlier part of the path. Click the current folder name or press **Ctrl+L** to edit the location. The sidebar starts with Recent, followed by localized XDG folders, pinned bookmarks and mounted drives. In a narrow window the path gets its own row.
+
+Pin the current folder with **Ctrl+D** or the right-click menu, or right-click any folder row to pin it. Bookmarks use the standard `$XDG_CONFIG_HOME/gtk-3.0/bookmarks` file while preserving non-local entries. Right-click a bookmark to rename, move or unpin it, or drag bookmarks in the sidebar to reorder them.
+
+Mounted volumes and removable drives appear under **Drives** through GIO. Click an unmounted volume to mount it, or use the eject button to safely unmount a drive. If a drive or open folder disappears while browsing or previewing, Grabbler recovers to an available folder without crashing.
 
 Enter an absolute path, a path starting with `~/`, or a local URI such as `file:///tmp/Work%20files`. **Tab** completes folders on demand. For an already mounted drive, type the beginning of its display name and press **Tab**. Only mounts with a local path are available. If more than 64 folders match, type a longer prefix. **Enter** opens the folder and **Escape** cancels the edit.
 
@@ -75,8 +80,8 @@ Grabbler hides files ending in `.part` or `.crdownload` by default. Press **Ctrl
 Copy a screenshot, then choose **Paste image** or press **Ctrl+V** in Grabbler. The in-window preview shows the dimensions and file size. Edit the name without its extension and press **Enter** to confirm. **Paste again** replaces the draft. **Discard** or **Escape** returns to the previous view.
 
 - **Copy file** puts a file selection on the clipboard. Until you confirm, the original clipboard stays available. In a portal upload dialog, **Use image** returns a local file URI. In CLI mode it prints the path.
-- Grabbler reads the clipboard only when asked. External apps must offer PNG. Grabbler can also use an in-process GTK texture. Limits are 48 MiB, 32 megapixels and 16,384 pixels per side. The preview uses glycin.
-- An unchanged PNG keeps its original bytes, including any metadata. You can randomize its name, strip metadata, resize it or use JPEG compression. If a filter requires JPEG, choose **Quality** or **Target size** explicitly. Transparency becomes white.
+- Grabbler reads the clipboard only when asked. It accepts PNG, JPEG, WebP and BMP clipboard images, in-process GTK textures, and single copied image files (`GdkFileList` / `text/uri-list`). Pressing **Ctrl+V** imports an image even while Search or the filename field has focus, while plain text still pastes normally into text fields. Limits are 48 MiB, 32 megapixels and 16,384 pixels per side. The preview uses glycin.
+- An unchanged image keeps its original bytes, including any metadata. For PNG and JPEG you can randomize the name, strip metadata, resize it or use JPEG compression. If a filter requires JPEG, choose **Quality** or **Target size** explicitly. Transparency becomes white.
 - Drafts use the same private cache as share copies. Discarding removes the draft. Confirmed files remain available after the picker closes. Grabbler keeps no clipboard history. Disable **Paste image** in Settings to hide the action and disable its shortcut.
 
 ## Share a copy
@@ -178,8 +183,8 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 
 - [x] Extend Back and Forward history with mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
 - [x] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
-- [ ] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
-- [ ] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
+- [x] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
+- [x] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
 - [x] Add sorting by name, modified time, size and type, with ascending/descending order, natural numeric sorting and an optional folders-first rule.
 - [ ] Add fuzzy matching with exact and prefix matches ranked first. Highlight matched characters and keep the selected result stable as more results arrive.
 - [x] Add quick filters for images, recordings, documents and archives. Intersect them with the requesting app’s file filters.

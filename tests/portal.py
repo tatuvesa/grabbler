@@ -111,7 +111,7 @@ assert set(shares.iterdir()) == before | {image.parent}, "Repeated paste leaked 
 if shutil.which("magick"):
     jpeg = {"filters": variant("a(sa(us))", [("JPEG", [(0, "*.jpeg")])])}
     result = choose("OpenFile", jpeg, paste +
-                    "key space Down Return sleep 2 key Tab Tab Return", None)
+                    "key space sleep 0.2 key Down Return sleep 2.5 key Tab Tab Return", None)
     converted = Path.from_uri(result["uris"][0])
     assert converted.suffix == ".jpeg" and converted.read_bytes().startswith(b"\xff\xd8")
     assert set(shares.iterdir()) == before | {image.parent, converted.parent}
@@ -197,3 +197,56 @@ choose("OpenFile", texts, go + "key Home mousemove 400 250 click 8 sleep 0.5 "
 # The search entry regains focus and the previous query after going back.
 choose("OpenFile", texts, "key ctrl+f c l i p 2 sleep 0.3 " + go +
        "key alt+Left sleep 0.6 key Return", ["Downloads/clip2.txt"])
+
+# Clipboard JPEG image paste, focused-search paste, and copied image file paste.
+small = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 320, 200)
+small.fill(0x3377AAFF)
+ok, jpg = small.save_to_bufferv("jpeg", ["quality"], ["85"])
+assert ok
+clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/jpeg", GLib.Bytes.new(jpg)))
+result = choose("OpenFile", {}, "key ctrl+f sleep 0.2 " + paste + "key Return", None)
+pasted_jpg = Path.from_uri(result["uris"][0])
+assert pasted_jpg.parent.parent == shares and pasted_jpg.name == "Screenshot.jpg"
+assert pasted_jpg.read_bytes() == jpg
+
+copied_img = downloads / "Holiday Shot.png"
+ok, small_png = small.save_to_bufferv("png", [], [])
+assert ok
+copied_img.write_bytes(small_png)
+file_list = Gdk.FileList.new_from_array([Gio.File.new_for_path(str(copied_img))])
+clipboard.set_content(Gdk.ContentProvider.new_for_value(file_list))
+result = choose("OpenFile", {}, "key ctrl+f sleep 0.2 " + paste + "key Return", None)
+pasted_file = Path.from_uri(result["uris"][0])
+assert pasted_file.parent.parent == shares and pasted_file.name == "Holiday Shot.png"
+assert pasted_file.read_bytes() == small_png and copied_img.read_bytes() == small_png
+
+# Pin and unpin bookmarks via Ctrl+D while preserving non-local GTK bookmarks.
+bookmarks_file = Path(os.environ["XDG_CONFIG_HOME"]) / "gtk-3.0/bookmarks"
+bookmarks_file.parent.mkdir(parents=True, exist_ok=True)
+bookmarks_file.write_text("sftp://example.org/share Remote\n")
+choose("OpenFile", {"current_folder": variant("ay", bytes(work) + b"\0")},
+       "key ctrl+d sleep 0.3 key Escape", [], 1)
+saved = bookmarks_file.read_text().splitlines()
+assert "sftp://example.org/share Remote" in saved
+assert work.as_uri() in saved
+choose("OpenFile", {"current_folder": variant("ay", bytes(work) + b"\0")},
+       "key ctrl+d sleep 0.3 key Escape", [], 1)
+saved = bookmarks_file.read_text().splitlines()
+assert saved == ["sftp://example.org/share Remote"], saved
+
+# Recover gracefully when the currently open folder disappears during browsing.
+ephemeral_parent = home / "Documents/TempMount"
+ephemeral = ephemeral_parent / "Disappearing"
+ephemeral.mkdir(parents=True)
+(ephemeral_parent / "survivor.txt").write_text("ok")
+(ephemeral / "gone.txt").write_text("bye")
+
+
+def remove_open_folder():
+    subprocess.run(["xdotool", "sleep", "0.5"], check=True)
+    shutil.rmtree(ephemeral)
+
+
+choose("OpenFile", {"current_folder": variant("ay", bytes(ephemeral) + b"\0")},
+       "sleep 0.6 key Home ctrl+Return", ["Documents/TempMount/survivor.txt"],
+       on_open=remove_open_folder)
