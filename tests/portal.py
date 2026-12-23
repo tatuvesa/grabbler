@@ -250,3 +250,38 @@ def remove_open_folder():
 choose("OpenFile", {"current_folder": variant("ay", bytes(ephemeral) + b"\0")},
        "sleep 0.6 key Home ctrl+Return", ["Documents/TempMount/survivor.txt"],
        on_open=remove_open_folder)
+
+# Cross-folder selection tray: collect files from two folders with Ctrl+B and confirm.
+clipboard.set_content(Gdk.ContentProvider.new_for_value(str(work)))
+choose("OpenFile", {"multiple": variant("b", True),
+                    "filters": variant("a(sa(us))", [("Text", [(0, "*.txt")])])},
+       "key ctrl+f o t h e r sleep 0.3 key alt+0 ctrl+a ctrl+b sleep 0.3 "
+       + go + "key Home ctrl+b sleep 0.3 key ctrl+Return",
+       ["Downloads/other.txt", "Documents/Work files/sample.txt"])
+
+# Batch Share copies from a multi-selection creates private random copies without touching originals.
+before = set(shares.iterdir())
+result = choose("OpenFile", texts,
+                "key ctrl+f c l i p sleep 0.3 key alt+0 ctrl+a ctrl+shift+s sleep 0.4 key Return",
+                None)
+batch_paths = [Path.from_uri(u) for u in result["uris"]]
+assert len(batch_paths) == 2
+assert len({p.name for p in batch_paths}) == 2
+for p in batch_paths:
+    assert p.is_relative_to(shares) and p.suffix == ".txt"
+    assert p.read_text() == "clip"
+assert set(shares.iterdir()) == before | {batch_paths[0].parent}
+
+# Batch Share copies from a cross-folder tray with a sequential naming pattern.
+clipboard.set_content(Gdk.ContentProvider.new_for_value(str(work)))
+result = choose("OpenFile", {"multiple": variant("b", True),
+                             "filters": variant("a(sa(us))", [("Text", [(0, "*.txt")])])},
+                "key ctrl+f o t h e r sleep 0.3 key alt+0 ctrl+a ctrl+b sleep 0.3 "
+                + go + "key Home ctrl+b sleep 0.3 key ctrl+shift+s sleep 0.4 "
+                "key shift+Tab space sleep 0.2 key Down Return sleep 0.3 "
+                "key Tab ctrl+a h o l i d a y minus 0 0 1 sleep 0.3 key Return",
+                None)
+seq_paths = [Path.from_uri(u) for u in result["uris"]]
+assert [p.name for p in seq_paths] == ["holiday-001.txt", "holiday-002.txt"], seq_paths
+assert seq_paths[0].read_text() == (downloads / "other.txt").read_text()
+assert seq_paths[1].read_text() == "ok"

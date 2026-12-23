@@ -506,6 +506,7 @@ impl Browser {
         } else if recovered {
             self.status.set_text(note);
         }
+        self.rebuild_tray();
     }
 
     pub(super) fn is_pinned(&self, path: &Path) -> bool {

@@ -23,7 +23,7 @@ cargo build --release --locked
 
 To add **Grabbler** to your app menu without changing your default picker, run `./install-user.sh` after building. The launcher opens this checkout’s release binary in Copy mode. Rebuild and reopen the app to test changes. If you move the checkout, rerun the script. To remove the launcher, delete `grabbler.desktop` in `$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`). Remove this local entry before switching to the Arch package.
 
-- **Copy mode** is what the desktop launcher runs. Select files and press Copy or Ctrl+Enter. Keep the window open until you paste if you have no clipboard manager. Drag an individual row to another app to share that file.
+- **Copy mode** is what the desktop launcher runs. Select files (or collect them across folders in the selection tray) and press Copy or Ctrl+Enter. Keep the window open until you paste if you have no clipboard manager. Drag selected rows or the tray header to another app to share files.
 - **CLI mode** prints one path per line, then exits. Try `grabbler -m ~/Downloads` for multiple files. Cancel returns status 1. The text format is unsuitable for names containing newlines.
 - **Recent** merges regular files directly inside the XDG Downloads, Pictures, Videos and Pictures/Screenshots folders, newest modification first. It skips missing locations and falls back to Home if none exist. There is no recursive index or persistent history in this view.
 
@@ -32,13 +32,14 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Ctrl+V | Paste a clipboard image or copied image file (plain text still pastes into text fields) |
 | Ctrl+L | Edit the folder location |
 | Ctrl+D | Pin or unpin the current folder in the sidebar |
+| Ctrl+B | Add selected files to the cross-folder selection tray |
 | Tab in the location field | Complete a folder name or cycle through matches |
 | Alt+Left / Alt+Right | Back / forward, also available on mouse buttons 8 and 9 |
 | F2 | Rename the selected item without overwriting an existing file |
 | Ctrl+Shift+N | Create a folder in the current directory |
 | Space | Preview one selected file, or close the preview |
 | Ctrl+, | Open Settings in the current window |
-| Ctrl+Shift+S | Prepare a share copy of one selected file |
+| Ctrl+Shift+S | Prepare a share copy or batch of copies |
 | Ctrl+F | Search names in this view |
 | Ctrl+Shift+F | Open Sort and filter |
 | Alt+1 / Alt+2 / Alt+3 / Alt+4 | Images / Recordings / Documents / Archives |
@@ -49,7 +50,7 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
 
-Right-click a row to pin a folder, copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
+Right-click a row to pin a folder, add or remove a file from the selection tray, copy the file, URI or path, open it with its default app or another installed app (**Open with…**), reveal it in the file manager, rename it or view properties.
 
 ## Navigate folders
 
@@ -84,18 +85,23 @@ Copy a screenshot, then choose **Paste image** or press **Ctrl+V** in Grabbler. 
 - An unchanged image keeps its original bytes, including any metadata. For PNG and JPEG you can randomize the name, strip metadata, resize it or use JPEG compression. If a filter requires JPEG, choose **Quality** or **Target size** explicitly. Transparency becomes white.
 - Drafts use the same private cache as share copies. Discarding removes the draft. Confirmed files remain available after the picker closes. Grabbler keeps no clipboard history. Disable **Paste image** in Settings to hide the action and disable its shortcut.
 
-## Share a copy
+## Selection tray and sharing copies
 
-Select one file and choose **Share copy…**. Grabbler prepares a separate local file for the requesting app, CLI or clipboard. The original stays untouched. Normal Open, Copy and drag actions still use the original.
+![Grabbler 0.5.0 showing the cross-folder selection tray on Wayland](docs/screenshots/tray.png)
 
-- **Random filename** generates a new name and keeps the extension. This alone leaves embedded metadata intact.
-- **Strip metadata** re-encodes a JPEG or PNG with ImageMagick, applies orientation and removes embedded profiles, tags and comments. Visible details in the pixels remain. Re-encoding can change colours and JPEG quality.
+In Copy mode and multi-select requests, press **Ctrl+B**, click **Add to tray**, or drag files into the tray to collect files across folders and searches. Reorder items with the arrow buttons or drag-and-drop, remove individual files, or drag the tray header (or a multi-selection in the list) out of Grabbler to another app. Before confirming, Grabbler highlights missing, duplicate and filter-incompatible items with a one-click **Remove issues** action.
+
+Select one or more files (or use the selection tray) and choose **Share copy…** (**Ctrl+Shift+S**). Grabbler prepares separate local copies for the requesting app, CLI or clipboard. Originals stay untouched. Normal Open, Copy and drag actions still use the originals.
+
+- **Filenames** — For a single file, toggle **Random filename** to replace the name while keeping the extension. For batches, choose **Random filenames**, a **Sequential pattern** (such as `holiday-001`, `trip-###` or `album`), or **Keep original names** with live name previews and automatic collision resolution.
+- **Strip metadata** re-encodes JPEG or PNG files with ImageMagick, applies orientation and removes embedded profiles, tags and comments. Visible details in the pixels remain. Re-encoding can change colours and JPEG quality.
 - **Resize** limits the longest edge to 1920, 1280 or 800 pixels without enlarging small images.
 - **JPEG compression** offers manual **Quality** (1–100) or **Target size**. Both modes strip metadata and flatten PNG transparency onto white.
+- **Batch progress and review** — Batch image processing shows per-file progress, errors and a **Cancel** button, letting you review the prepared filenames and measured sizes before confirming.
 
 To fit an upload limit, choose **Target size** and enter a maximum in kB or MB. For example, 10 MB means 10,000,000 bytes. Grabbler tries up to eight JPEG quality levels, shows the measured size and quality, and returns the same copy on confirmation. If the limit is too small, choose a smaller edge under **Resize** or raise the limit.
 
-On Arch install `imagemagick` for image processing. Press **Use copy** or **Copy file** to confirm. Grabbler never sends files over the network. A copy lives in a private directory under `$XDG_CACHE_HOME/grabbler/shares` (normally `~/.cache/grabbler/shares`). Grabbler clears copies older than 24 hours when a picker opens. Use these for sharing, since edits to a temporary file do not update the original.
+On Arch install `imagemagick` for image processing. Press **Use copy** / **Use copies** or **Copy file** / **Copy files** to confirm. Grabbler never sends files over the network. Copies live in a private directory under `$XDG_CACHE_HOME/grabbler/shares` (normally `~/.cache/grabbler/shares`). Grabbler clears copies older than 24 hours when a picker opens. Use these for sharing, since edits to a temporary file do not update the original.
 
 ## Previews and settings
 
@@ -148,15 +154,7 @@ The smoke test needs a standard Arch install of xdg-desktop-portal, python-gobje
 
 ## Roadmap
 
-### 0.4.0 · Attach a screenshot from the clipboard
-
-- [x] Read PNG on demand, validate size and dimensions, and show a scaled preview with an editable name.
-- [x] Reuse private drafts, sharing controls, active file filters and the existing CLI, Copy and portal delivery paths.
-- [x] Add a setting for clipboard import and test cancellation, repeated paste, transparent 4K PNG, malformed data, text input and JPEG conversion on a private session bus.
-- [x] Verify a Firefox attachment on Wayland.
-- [ ] Verify that a sandboxed client can read the confirmed file through a Flatpak document grant.
-
-Later sections are proposals, grouped by the problems they solve. Keep the common path fast, keep expensive tools optional, and always make it clear which file the receiving app will get.
+Planned work is grouped by the problems it solves. Keep the common path fast, keep expensive tools optional, and always make it clear which file the receiving app will get.
 
 ### High priority · Make Grabbler a dependable default picker
 
@@ -175,19 +173,13 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 - [ ] Handle SaveFiles with a preview of the proposed names and an explicit collision policy. Test repeated names, existing files, symlinks and invalid path components.
 - [ ] Render application-supplied checkboxes and dropdowns inside Grabbler and return their IDs and values unchanged. Keep [the GTK fallback](src/native.rs) for requests the custom views cannot handle yet.
 - [ ] Verify parent positioning, focus return and modal behavior on Wayland and X11. Check two simultaneous requests, a caller closing its window and a portal Request.Close during conversion.
-- [ ] Test Flatpak document grants with a real sandbox. Confirm that selected files and prepared copies remain readable after closing the picker and that Save As grants the intended access.
+- [ ] Test Flatpak document grants with a real sandbox. Confirm that selected files, pasted clipboard images and prepared copies remain readable after closing the picker and that Save As grants the intended access.
 
 ### High priority · Find the right file faster
 
 #### Navigation and search
 
-- [x] Extend Back and Forward history with mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
-- [x] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
-- [x] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
-- [x] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
-- [x] Add sorting by name, modified time, size and type, with ascending/descending order, natural numeric sorting and an optional folders-first rule.
 - [ ] Add fuzzy matching with exact and prefix matches ranked first. Highlight matched characters and keep the selected result stable as more results arrive.
-- [x] Add quick filters for images, recordings, documents and archives. Intersect them with the requesting app’s file filters.
 - [ ] Support queries such as `ext:png`, `size:<10MB` and `today`. Show active filters as removable chips and explain why a result is excluded.
 - [ ] Offer an explicit **Search subfolders** action. Stream results, cancel stale searches, skip symlink loops and avoid traversing network mounts without an explicit request.
 
@@ -195,18 +187,12 @@ Later sections are proposals, grouped by the problems they solve. Keep the commo
 
 - [ ] Let users choose which folders feed Recent, including custom screenshot paths, OBS recordings, game clips and browser download folders. Offer a configurable item limit.
 - [ ] Distinguish files added recently from files modified recently. A download with an old embedded timestamp should still be easy to find.
-- [x] Hide partial downloads such as `.part` and `.crdownload` by default. Update the list when a download finishes without moving the user’s selection.
 - [ ] Group by Just now, Today, Yesterday and Earlier. Show the source folder and enough of the full path to distinguish identical filenames.
 - [ ] Add **Use newest compatible file** with a preview and explicit confirmation. Never attach a newly arrived file automatically.
 - [ ] Allow per-folder exclusions and a private mode that starts in a chosen folder with Recent and thumbnail generation disabled.
 
 ### High priority · Share several files in one go
 
-- [ ] Build a selection tray for multi-select requests and Copy mode. Collect files across folders and searches, reorder them, remove individual items and show total size.
-- [ ] Support dragging the whole selection out of Grabbler and dropping files into the tray. Highlight missing, duplicate and incompatible files before confirmation.
-- [ ] Extend the context menu with Copy URI and an Open with application chooser alongside the existing default-app action.
-- [ ] Extend Share a copy to batches. Show per-file progress, errors and cancellation, and let users review the final list before returning it.
-- [ ] Give each prepared file a unique random name or use a pattern such as `holiday-001.jpg`. Preview names and resolve collisions without modifying originals.
 - [ ] Offer a ZIP copy of a selection when the destination accepts archives. Avoid leaking absolute paths and handle duplicate basenames.
 - [ ] Add reusable sharing presets for a size limit, output format, maximum edge, metadata policy and naming. Make presets editable and show every transformation before applying it.
 

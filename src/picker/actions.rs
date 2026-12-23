@@ -144,6 +144,96 @@ impl Browser {
         self.detail_path.replace(Some(path));
     }
 
+    fn open_with(self: &Rc<Self>, info: &gio::FileInfo) {
+        let target = file(info);
+        let Some(path) = target.path() else { return };
+        let mime = info.content_type().unwrap_or_default().to_string();
+        let default_app = gio::AppInfo::default_for_type(&mime, false);
+        let mut apps = if mime.is_empty() {
+            Vec::new()
+        } else {
+            gio::AppInfo::all_for_type(&mime)
+        };
+        if apps.is_empty() {
+            apps = gio::AppInfo::all()
+                .into_iter()
+                .filter(|app| app.should_show())
+                .collect();
+        }
+        let body = gtk::Box::new(Vertical, 8);
+        body.add_css_class("preferences");
+        let summary = if mime.is_empty() {
+            info.display_name().to_string()
+        } else {
+            format!("{}   ·   {mime}", info.display_name())
+        };
+        let group = crate::settings::section(&body, &summary);
+        if apps.is_empty() {
+            let empty = label(
+                "No installed applications found for this file.",
+                "secondary",
+            );
+            empty.set_margin_top(10);
+            empty.set_margin_bottom(10);
+            empty.set_margin_start(14);
+            group.append(&empty);
+        } else {
+            for app in apps {
+                let row = gtk::Box::new(Horizontal, 12);
+                row.add_css_class("setting");
+                let icon = app
+                    .icon()
+                    .map(|g| gtk::Image::from_gicon(&g))
+                    .unwrap_or_else(|| {
+                        gtk::Image::from_icon_name("application-x-executable-symbolic")
+                    });
+                icon.set_pixel_size(24);
+                row.append(&icon);
+                let labels = gtk::Box::new(Vertical, 2);
+                labels.set_hexpand(true);
+                let is_default = default_app.as_ref().is_some_and(|d| d.equal(&app));
+                let title = if is_default {
+                    format!("{}  (Default)", app.display_name())
+                } else {
+                    app.display_name().to_string()
+                };
+                labels.append(&label(&title, "setting-name"));
+                if let Some(desc) = app.description().filter(|d| !d.is_empty()) {
+                    labels.append(&label(&desc, "secondary"));
+                }
+                row.append(&labels);
+                let button = gtk::Button::builder()
+                    .child(&row)
+                    .css_classes(["flat"])
+                    .build();
+                let target = target.clone();
+                button.connect_clicked(clone!(
+                    #[weak(rename_to=b)]
+                    self,
+                    move |_| {
+                        match app.launch(
+                            std::slice::from_ref(&target),
+                            None::<&gio::AppLaunchContext>,
+                        ) {
+                            Ok(()) => b.back(),
+                            Err(e) => {
+                                b.back();
+                                b.status.set_text(e.message());
+                            }
+                        }
+                    }
+                ));
+                group.append(&button);
+            }
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&body)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        self.detail("Open with", &scroll);
+        self.detail_path.replace(Some(path));
+    }
+
     fn launch(&self, target: gio::File, reveal: bool) {
         let parent = self.list.root().and_downcast::<gtk::Window>();
         let status = self.status.clone();
@@ -236,6 +326,27 @@ impl Browser {
                                 move |b| b.toggle_pin(path.clone())
                             )),
                         );
+                    } else if b.tray.is_enabled() && info.file_type() == gio::FileType::Regular {
+                        let in_tray = b.tray.contains(&path);
+                        let title = if in_tray {
+                            "Remove from tray"
+                        } else {
+                            "Add to tray    Ctrl+B"
+                        };
+                        add(
+                            title,
+                            Box::new(clone!(
+                                #[strong]
+                                path,
+                                move |b| {
+                                    if in_tray {
+                                        b.tray_remove_path(&path);
+                                    } else {
+                                        b.tray_add(vec![path.clone()], false);
+                                    }
+                                }
+                            )),
+                        );
                     }
                     add(
                         "Open with default app",
@@ -243,6 +354,14 @@ impl Browser {
                             #[strong]
                             target,
                             move |b| b.launch(target.clone(), false)
+                        )),
+                    );
+                    add(
+                        "Open with…",
+                        Box::new(clone!(
+                            #[strong]
+                            info,
+                            move |b| b.open_with(&info)
                         )),
                     );
                     add(
@@ -255,18 +374,36 @@ impl Browser {
                     );
                     add(
                         "Copy file",
-                        Box::new(move |b| {
-                            b.list
-                                .clipboard()
-                                .set(&gdk::FileList::from_array(std::slice::from_ref(&target)))
-                        }),
+                        Box::new(clone!(
+                            #[strong]
+                            target,
+                            move |b| {
+                                b.list
+                                    .clipboard()
+                                    .set(&gdk::FileList::from_array(std::slice::from_ref(&target)))
+                            }
+                        )),
+                    );
+                    add(
+                        "Copy URI",
+                        Box::new(clone!(
+                            #[strong]
+                            target,
+                            move |b| {
+                                b.list.clipboard().set_text(&target.uri());
+                                b.status.set_text("Copied URI");
+                            }
+                        )),
                     );
                     add(
                         "Copy absolute path",
                         Box::new(clone!(
                             #[strong]
                             path,
-                            move |b| b.list.clipboard().set_text(&path.to_string_lossy())
+                            move |b| {
+                                b.list.clipboard().set_text(&path.to_string_lossy());
+                                b.status.set_text("Copied path");
+                            }
                         )),
                     );
                     add(

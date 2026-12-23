@@ -49,6 +49,39 @@ impl Draft {
     }
 }
 
+pub struct BatchDraft {
+    dir: TempDir,
+    files: Vec<PathBuf>,
+}
+
+impl BatchDraft {
+    pub fn new(root: &Path) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let dir = tempfile::Builder::new()
+            .prefix("copy-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root)?;
+        Ok(Self {
+            dir,
+            files: Vec::new(),
+        })
+    }
+
+    pub fn reserve(&self, name: &Path) -> io::Result<PathBuf> {
+        validate(name)?;
+        Ok(self.dir.path().join(name))
+    }
+
+    pub fn push(&mut self, path: PathBuf) {
+        self.files.push(path);
+    }
+
+    pub fn deliver(self) -> Vec<gio::File> {
+        let _ = self.dir.keep();
+        self.files.into_iter().map(gio::File::for_path).collect()
+    }
+}
+
 pub fn cache() -> PathBuf {
     glib::user_cache_dir().join("grabbler/shares")
 }

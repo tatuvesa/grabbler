@@ -1,6 +1,7 @@
 mod actions;
 mod navigation;
 mod places;
+mod tray;
 mod view;
 use crate::{
     Finish, Request, Selection, preview,
@@ -76,12 +77,30 @@ fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalLi
         drag.connect_prepare(clone!(
             #[weak]
             item,
+            #[strong]
+            weak,
             #[upgrade_or]
             None,
             move |_, _, _| {
                 let info = item.item().and_downcast::<gio::FileInfo>()?;
-                let files = gdk::FileList::from_array(&[file(&info)]);
-                Some(gdk::ContentProvider::for_value(&files.to_value()))
+                let dragged = file(&info);
+                let files = weak
+                    .upgrade()
+                    .and_then(|b| {
+                        let selected = b.selected();
+                        let regular: Vec<_> = selected
+                            .iter()
+                            .filter(|i| i.file_type() == gio::FileType::Regular)
+                            .map(file)
+                            .collect();
+                        (regular.len() > 1
+                            && regular.len() == selected.len()
+                            && regular.iter().any(|f| f.equal(&dragged)))
+                        .then_some(regular)
+                    })
+                    .unwrap_or_else(|| vec![dragged]);
+                let list = gdk::FileList::from_array(&files);
+                Some(gdk::ContentProvider::for_value(&list.to_value()))
             }
         ));
         row.add_controller(drag);
@@ -159,6 +178,7 @@ struct Browser {
     current: RefCell<Option<PathBuf>>,
     sources: Vec<PathBuf>,
     places: places::Places,
+    tray: tray::Tray,
     nav: navigation::Navigation,
     notice: RefCell<Option<String>>,
     detail_path: RefCell<Option<PathBuf>>,
@@ -168,6 +188,7 @@ struct Browser {
     prev: gtk::Button,
     next: gtk::Button,
     create: gtk::Button,
+    add_tray: gtk::Button,
     accept: gtk::Button,
     active: gtk::DropDown,
     filters: Vec<gtk::FileFilter>,
@@ -354,12 +375,22 @@ impl Browser {
             .iter()
             .filter(|i| i.file_type() == gio::FileType::Directory)
             .count();
-        self.share
-            .set_sensitive(selected.len() == 1 && folders == 0);
+        let tray_empty = self.tray.is_empty();
+        let tray_issues = self.tray.issue_count();
+        self.add_tray
+            .set_visible(self.tray.is_enabled() && !selected.is_empty() && folders == 0);
+        self.share.set_sensitive(if !tray_empty {
+            tray_issues == 0
+        } else {
+            !selected.is_empty() && folders == 0
+        });
         self.preview
             .set_sensitive(selected.len() == 1 && folders == 0);
-        self.accept
-            .set_sensitive(!selected.is_empty() && (folders == 0 || selected.len() == 1));
+        self.accept.set_sensitive(if !tray_empty {
+            tray_issues == 0
+        } else {
+            !selected.is_empty() && (folders == 0 || selected.len() == 1)
+        });
         if !selected.is_empty() {
             self.notice.take();
         }
@@ -367,6 +398,11 @@ impl Browser {
             && let Some(note) = self.notice.borrow().clone()
         {
             note
+        } else if !tray_empty && tray_issues > 0 && selected.is_empty() {
+            format!(
+                "Resolve {tray_issues} {} in tray before confirming",
+                if tray_issues == 1 { "issue" } else { "issues" }
+            )
         } else {
             match selected.len() {
                 0 if count == 0 => {
@@ -385,11 +421,127 @@ impl Browser {
                 }
                 0 => format!("{count} items"),
                 1 => selected[0].display_name().to_string(),
+                _ if folders > 0 && !tray_empty => format!(
+                    "{} in tray",
+                    if self.tray.valid_files().len() == 1 {
+                        "1 file".into()
+                    } else {
+                        format!("{} files", self.tray.valid_files().len())
+                    }
+                ),
                 _ if folders > 0 => "Choose files or open one folder".into(),
                 n => format!("{n} selected"),
             }
         };
         self.status.set_text(&text);
+    }
+
+    fn confirm_selection(self: &Rc<Self>, window: &gtk::Window) {
+        if !self.tray.is_empty() {
+            self.rebuild_tray();
+            if self.tray.issue_count() > 0 {
+                self.refresh();
+                return;
+            }
+            let files = self.tray.valid_files();
+            if !files.is_empty() {
+                self.deliver(window, files);
+            }
+            return;
+        }
+        self.choose(window, self.selected());
+    }
+
+    fn open_share(self: &Rc<Self>, win: &gtk::Window) {
+        if !self.tray.is_empty() {
+            self.rebuild_tray();
+            if self.tray.issue_count() > 0 {
+                self.refresh();
+                return;
+            }
+            let entries = self.tray.entries_snapshot();
+            if entries.len() == 1 {
+                let path = &entries[0].path;
+                if let Ok(info) = gio::File::for_path(path).query_info(
+                    "standard::name,standard::display-name,standard::type,standard::size,standard::content-type",
+                    gio::FileQueryInfoFlags::NONE,
+                    gio::Cancellable::NONE,
+                ) {
+                    info.set_attribute_object("standard::file", &gio::File::for_path(path));
+                    let page = self.share_page(win, crate::share::Source::File(&info));
+                    self.detail("Share a copy", &page);
+                    self.detail_path.replace(Some(path.clone()));
+                }
+                return;
+            }
+            let items: Vec<_> = entries
+                .into_iter()
+                .map(|e| crate::share::BatchItem {
+                    name: e
+                        .path
+                        .file_name()
+                        .unwrap_or(e.path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    path: e.path,
+                    mime: e.mime,
+                    size: e.size,
+                })
+                .collect();
+            self.open_batch_share(win, items);
+            return;
+        }
+        let selected = self.selected();
+        if selected
+            .iter()
+            .any(|i| i.file_type() != gio::FileType::Regular)
+        {
+            return;
+        }
+        match selected.as_slice() {
+            [] => {}
+            [info] => {
+                let path = file(info).path();
+                let page = self.share_page(win, crate::share::Source::File(info));
+                self.detail("Share a copy", &page);
+                self.detail_path.replace(path);
+            }
+            many => {
+                let items: Vec<_> = many
+                    .iter()
+                    .filter_map(|info| {
+                        Some(crate::share::BatchItem {
+                            path: file(info).path()?,
+                            name: info.display_name().to_string(),
+                            mime: info.content_type().unwrap_or_default().to_string(),
+                            size: info.size() as u64,
+                        })
+                    })
+                    .collect();
+                if items.len() > 1 {
+                    self.open_batch_share(win, items);
+                }
+            }
+        }
+    }
+
+    fn open_batch_share(self: &Rc<Self>, win: &gtk::Window, items: Vec<crate::share::BatchItem>) {
+        let page = crate::share::batch_page(
+            items,
+            self.copy,
+            self.filters.get(self.active.selected() as usize),
+            clone!(
+                #[weak(rename_to=b)]
+                self,
+                #[weak]
+                win,
+                move |outputs| {
+                    b.back();
+                    b.deliver(&win, outputs);
+                }
+            ),
+        );
+        self.detail("Share copies", &page);
     }
 
     fn choose(self: &Rc<Self>, window: &gtk::Window, items: Vec<gio::FileInfo>) {
@@ -605,6 +757,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     ));
     thumbs.attach(&scroll, prefs.thumbnails);
     panel.append(&scroll);
+    let tray = tray::Tray::new(req.multiple);
+    panel.append(&tray.root);
     let footer = gtk::Box::new(Horizontal, 8);
     panel.append(&footer);
     let status = label("", "secondary");
@@ -621,6 +775,10 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     if !options.is_empty() {
         footer.append(&active);
     }
+    let add_tray = gtk::Button::with_label("Add to tray");
+    add_tray.set_tooltip_text(Some("Collect selected files across folders (Ctrl+B)"));
+    add_tray.set_visible(false);
+    footer.append(&add_tray);
     let share = gtk::Button::with_label("Share copy…");
     share.set_tooltip_text(Some("Prepare a temporary copy (Ctrl+Shift+S)"));
     footer.append(&share);
@@ -662,6 +820,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         current: RefCell::new(None),
         sources,
         places: places::Places::new(),
+        tray,
         nav: navigation,
         notice: Default::default(),
         detail_path: Default::default(),
@@ -671,6 +830,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         prev,
         next,
         create,
+        add_tray,
         accept,
         active,
         filters: req.filters,
@@ -692,6 +852,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         }
     ));
     b.bind_navigation(&win);
+    b.bind_tray(&footer);
     list.set_factory(Some(&rows(thumbs.clone(), &b)));
     b.context(&list, None);
     b.prev.connect_clicked(clone!(
@@ -789,21 +950,17 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             b.detail("Settings", &settings);
         }
     ));
+    b.add_tray.connect_clicked(clone!(
+        #[weak]
+        b,
+        move |_| b.tray_add_selected()
+    ));
     b.share.connect_clicked(clone!(
         #[weak]
         b,
         #[weak]
         win,
-        move |_| {
-            if let [info] = b.selected().as_slice()
-                && info.file_type() == gio::FileType::Regular
-            {
-                let path = file(info).path();
-                let page = b.share_page(&win, crate::share::Source::File(info));
-                b.detail("Share a copy", &page);
-                b.detail_path.replace(path);
-            }
-        }
+        move |_| b.open_share(&win)
     ));
     b.preview.connect_clicked(clone!(
         #[weak]
@@ -869,7 +1026,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     b.active.connect_selected_notify(clone!(
         #[weak]
         b,
-        move |_| b.filter.changed(gtk::FilterChange::Different)
+        move |_| {
+            b.filter.changed(gtk::FilterChange::Different);
+            b.rebuild_tray();
+            b.refresh();
+        }
     ));
     b.search.connect_search_changed(clone!(
         #[weak]
@@ -901,8 +1062,14 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         #[weak]
         win,
         move |_, pos| {
-            if let Some(item) = b.selection.item(pos).and_downcast() {
-                b.choose(&win, vec![item]);
+            if let Some(item) = b.selection.item(pos).and_downcast::<gio::FileInfo>() {
+                if item.file_type() == gio::FileType::Regular && !b.tray.is_empty() {
+                    if let Some(path) = file(&item).path() {
+                        b.tray_add(vec![path], false);
+                    }
+                } else {
+                    b.choose(&win, vec![item]);
+                }
             }
         }
     ));
@@ -911,7 +1078,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         b,
         #[weak]
         win,
-        move |_| b.choose(&win, b.selected())
+        move |_| b.confirm_selection(&win)
     ));
     cancel.connect_clicked(clone!(
         #[weak]
@@ -997,6 +1164,14 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                         b.toggle_pin(path);
                     }
                 }
+                gdk::Key::b | gdk::Key::B
+                    if ctrl
+                        && !alt
+                        && !mods.contains(gdk::ModifierType::SHIFT_MASK)
+                        && b.tray.is_enabled() =>
+                {
+                    b.tray_add_selected();
+                }
                 gdk::Key::Left if alt => b.travel(false),
                 gdk::Key::Right if alt => b.travel(true),
                 gdk::Key::N | gdk::Key::n
@@ -1040,7 +1215,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                         b.navigate(parent);
                     }
                 }
-                gdk::Key::Return if ctrl => b.choose(&win, b.selected()),
+                gdk::Key::Return if ctrl => b.confirm_selection(&win),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop

@@ -58,3 +58,17 @@
 .crumbs button { padding: 3px 6px; min-width: 16px; }
 .crumbs .current { font-size: 15px; font-weight: 700; }
 .crumbs .separator { opacity: .5; }
+.tray { background: alpha(@theme_fg_color, .055); border-radius: 14px; padding: 8px 12px; }
+.square .tray, .square .tray-row, .square .tray-badge { border-radius: 0; }
+.round .tray { border-radius: 18px; }
+.tray.drop-target, .tray-row.drop-target { background: alpha(@theme_selected_bg_color, .22); }
+.tray-head button { padding: 2px 6px; min-height: 24px; }
+.tray-row { padding: 4px 8px; border-radius: 8px; }
+.tray-row.tray-error { background: alpha(#e05252, .14); }
+.tray-row.tray-warn { background: alpha(#e5a50a, .15); }
+.tray-badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 99px; }
+.tray-badge.tray-error { background: alpha(#e05252, .22); color: #d94141; }
+.tray-badge.tray-warn { background: alpha(#e5a50a, .24); color: #b87b00; }
+.tray-btn { min-width: 24px; min-height: 24px; padding: 2px; opacity: .75; }
+.tray-btn:hover { opacity: 1; }
+.tray-fix { font-size: 12px; font-weight: 600; }

@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "grabbler"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "gdk4-wayland",

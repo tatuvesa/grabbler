@@ -1,3 +1,6 @@
+mod batch;
+pub use batch::{BatchItem, batch_page};
+
 use crate::draft::{Draft, cache};
 use crate::settings::{row, section};
 use gtk::{
@@ -61,22 +64,18 @@ impl Prepared {
     }
 }
 
-fn prepare(
-    root: &Path,
-    source: &Path,
-    mime: &str,
-    opts: Options,
-    name: &Path,
-) -> Result<Prepared, String> {
+fn is_image_mime(mime: &str) -> bool {
+    matches!(mime, "image/jpeg" | "image/png")
+}
+
+fn prepare_into(file: &Path, source: &Path, mime: &str, opts: Options) -> Result<u64, String> {
     let io = |e: std::io::Error| e.to_string();
-    let draft = Draft::new(root, name).map_err(io)?;
-    let file = &draft.path;
     let mut input = File::open(source).map_err(io)?;
     if !input.metadata().map_err(io)?.is_file() {
         return Err("Select a regular file".into());
     }
     let mut output = File::create_new(file).map_err(io)?;
-    if opts.encode() {
+    if opts.encode() && is_image_mime(mime) {
         // Pin both codecs and stream via file descriptors so filenames cannot be
         // interpreted as ImageMagick options, delegates or frame selectors.
         let format = match mime {
@@ -133,6 +132,8 @@ fn prepare(
         if !status.success() {
             return Err("Image conversion failed. No file was shared.".into());
         }
+    } else if opts.encode() {
+        return Err("Choose a JPEG or PNG image".into());
     } else {
         std::io::copy(&mut input, &mut output).map_err(io)?;
     }
@@ -140,6 +141,19 @@ fn prepare(
     if opts.encode() && size == 0 {
         return Err("Empty image output".into());
     }
+    Ok(size)
+}
+
+fn prepare(
+    root: &Path,
+    source: &Path,
+    mime: &str,
+    opts: Options,
+    name: &Path,
+) -> Result<Prepared, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let draft = Draft::new(root, name).map_err(io)?;
+    let size = prepare_into(&draft.path, source, mime, opts)?;
     Ok(Prepared {
         draft,
         size,
