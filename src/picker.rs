@@ -1,3 +1,4 @@
+mod actions;
 use crate::{
     Finish, Request, Selection, preview,
     settings::{self, Settings},
@@ -52,9 +53,10 @@ pub(super) fn set_file_icon(icon: &gtk::Image, info: &gio::FileInfo) {
     }
 }
 
-fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
+fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    let weak = Rc::downgrade(browser);
+    factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let row = gtk::Box::new(Horizontal, 12);
         let icon = gtk::Image::new();
@@ -80,6 +82,9 @@ fn rows(thumbs: Rc<preview::Thumbnails>) -> gtk::SignalListItemFactory {
             }
         ));
         row.add_controller(drag);
+        if let Some(b) = weak.upgrade() {
+            b.context(&row, Some(item));
+        }
         item.set_child(Some(&row));
     });
     let recycle = thumbs.clone();
@@ -149,6 +154,11 @@ struct Browser {
     status: gtk::Label,
     search: gtk::SearchEntry,
     up: gtk::Button,
+    prev: gtk::Button,
+    next: gtk::Button,
+    create: gtk::Button,
+    past: RefCell<Vec<Option<PathBuf>>>,
+    future: RefCell<Vec<Option<PathBuf>>>,
     accept: gtk::Button,
     active: gtk::DropDown,
     filters: Vec<gtk::FileFilter>,
@@ -226,6 +236,17 @@ impl Browser {
         if same {
             return;
         }
+        if *self.current.borrow() != path {
+            self.past.borrow_mut().push(self.current.borrow().clone());
+            self.future.borrow_mut().clear();
+        }
+        self.load(path);
+    }
+
+    fn load(self: &Rc<Self>, path: Option<PathBuf>) {
+        self.prev.set_sensitive(!self.past.borrow().is_empty());
+        self.next.set_sensitive(!self.future.borrow().is_empty());
+        self.create.set_sensitive(path.is_some());
         self.up
             .set_sensitive(path.as_ref().and_then(|p| p.parent()).is_some());
         self.heading.set_text(
@@ -433,6 +454,12 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     root.append(&pages);
     let nav = gtk::Box::new(Horizontal, 8);
     panel.append(&nav);
+    let prev = gtk::Button::from_icon_name("go-previous-symbolic");
+    let next = gtk::Button::from_icon_name("go-next-symbolic");
+    prev.set_tooltip_text(Some("Back (Alt+Left)"));
+    next.set_tooltip_text(Some("Forward (Alt+Right)"));
+    nav.append(&prev);
+    nav.append(&next);
     let up = gtk::Button::from_icon_name("go-up-symbolic");
     up.set_tooltip_text(Some("Parent folder (Alt+Up)"));
     nav.append(&up);
@@ -444,6 +471,9 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     search.set_placeholder_text(Some("Search files"));
     search.set_tooltip_text(Some("Search within this view (Ctrl+F)"));
     nav.append(&search);
+    let create = gtk::Button::from_icon_name("folder-new-symbolic");
+    create.set_tooltip_text(Some("New folder (Ctrl+Shift+N)"));
+    nav.append(&create);
     let peek = gtk::Button::from_icon_name("view-reveal-symbolic");
     peek.set_tooltip_text(Some("Preview selection (Space)"));
     nav.append(&peek);
@@ -470,7 +500,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             .upcast()
     };
     let thumbs = Rc::new(preview::Thumbnails::default());
-    let list = gtk::ListView::new(Some(selection.clone()), Some(rows(thumbs.clone())));
+    let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::SignalListItemFactory>);
     list.add_css_class("files");
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -536,6 +566,11 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         status,
         search,
         up,
+        prev,
+        next,
+        create,
+        past: Default::default(),
+        future: Default::default(),
         accept,
         active,
         filters: req.filters,
@@ -547,6 +582,23 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         copy: req.copy,
         finish: RefCell::new(Some(finish)),
     });
+    list.set_factory(Some(&rows(thumbs.clone(), &b)));
+    b.context(&list, None);
+    b.prev.connect_clicked(clone!(
+        #[weak]
+        b,
+        move |_| b.travel(false)
+    ));
+    b.next.connect_clicked(clone!(
+        #[weak]
+        b,
+        move |_| b.travel(true)
+    ));
+    b.create.connect_clicked(clone!(
+        #[weak]
+        b,
+        move |_| b.edit_name(None)
+    ));
     b.place(
         &rail,
         "Recent",
@@ -809,7 +861,20 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                 }
                 return glib::Propagation::Proceed;
             }
+            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
             match key {
+                gdk::Key::Left if alt => b.travel(false),
+                gdk::Key::Right if alt => b.travel(true),
+                gdk::Key::N | gdk::Key::n
+                    if ctrl && mods.contains(gdk::ModifierType::SHIFT_MASK) =>
+                {
+                    b.edit_name(None)
+                }
+                gdk::Key::F2 => {
+                    if let [info] = b.selected().as_slice() {
+                        b.edit_name(file(info).path());
+                    }
+                }
                 gdk::Key::Escape => win.close(),
                 gdk::Key::S | gdk::Key::s
                     if ctrl
@@ -840,7 +905,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     ));
     win.add_controller(keys);
     gtk::prelude::GtkWindowExt::set_focus(&win, Some(&list));
-    b.navigate(req.folder.or_else(|| match prefs.start {
+    b.load(req.folder.or_else(|| match prefs.start {
         2 if downloads.is_dir() => Some(downloads),
         1 | 2 => Some(home),
         _ => b.sources.is_empty().then_some(home),
