@@ -1,5 +1,4 @@
-// Grabbler cannot know when the receiving application finishes reading a file.
-// Keep confirmed copies for a day. Unconfirmed previews own their temporary directory.
+use crate::draft::{Draft, cache};
 use crate::settings::{row, section};
 use gtk::{
     Orientation::{Horizontal, Vertical},
@@ -8,8 +7,7 @@ use gtk::{
 };
 use std::{
     cell::RefCell,
-    fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    fs::File,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
@@ -19,7 +17,8 @@ use std::{
     },
     time::Duration,
 };
-use tempfile::TempDir;
+#[cfg(test)]
+use std::{fs, os::unix::fs::PermissionsExt};
 
 #[derive(Clone, Copy, Default)]
 struct Options {
@@ -51,57 +50,32 @@ impl Options {
 }
 
 struct Prepared {
-    dir: TempDir,
-    file: PathBuf,
+    draft: Draft,
     size: u64,
     quality: Option<u8>,
 }
 
 impl Prepared {
     fn deliver(self) -> gio::File {
-        let _ = self.dir.keep();
-        gio::File::for_path(self.file)
+        self.draft.deliver()
     }
 }
 
-fn cache() -> PathBuf {
-    glib::user_cache_dir().join("grabbler/shares")
-}
-
-pub fn expire() {
-    let root = cache();
-    gio::spawn_blocking(move || {
-        let Ok(entries) = fs::read_dir(root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with("copy-")
-                && entry.file_type().is_ok_and(|t| t.is_dir())
-                && let Ok(time) = entry.metadata().and_then(|m| m.modified())
-                && time
-                    .elapsed()
-                    .is_ok_and(|age| age > Duration::from_secs(86400))
-            {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-    });
-}
-
-fn prepare(root: &Path, source: &Path, mime: &str, opts: Options) -> Result<Prepared, String> {
+fn prepare(
+    root: &Path,
+    source: &Path,
+    mime: &str,
+    opts: Options,
+    name: &Path,
+) -> Result<Prepared, String> {
     let io = |e: std::io::Error| e.to_string();
-    fs::create_dir_all(root).map_err(io)?;
-    let dir = tempfile::Builder::new()
-        .prefix("copy-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(root)
-        .map_err(io)?;
-    let file = dir.path().join(opts.name(source));
+    let draft = Draft::new(root, name).map_err(io)?;
+    let file = &draft.path;
     let mut input = File::open(source).map_err(io)?;
     if !input.metadata().map_err(io)?.is_file() {
         return Err("Select a regular file".into());
     }
-    let mut output = File::create_new(&file).map_err(io)?;
+    let mut output = File::create_new(file).map_err(io)?;
     if opts.encode() {
         // Pin both codecs and stream via file descriptors so filenames cannot be
         // interpreted as ImageMagick options, delegates or frame selectors.
@@ -167,8 +141,7 @@ fn prepare(root: &Path, source: &Path, mime: &str, opts: Options) -> Result<Prep
         return Err("Empty image output".into());
     }
     Ok(Prepared {
-        dir,
-        file,
+        draft,
         size,
         quality: opts.quality,
     })
@@ -215,7 +188,101 @@ fn fit<T>(limit: u64, mut encode: impl FnMut(u8) -> Result<(u64, T), String>) ->
     })
 }
 
+pub enum Source<'a> {
+    File(&'a gio::FileInfo),
+    Clipboard(crate::clipboard::Image),
+}
+
+struct Paste {
+    draft: RefCell<Option<Draft>>,
+    name: gtk::Entry,
+    extension: gtk::Label,
+}
+
+impl Paste {
+    fn new(body: &gtk::Box, image: crate::clipboard::Image) -> Self {
+        let (w, h) = image.dimensions;
+        let summary = gtk::Box::new(Horizontal, 16);
+        summary.add_css_class("paste-summary");
+        let picture = gtk::Picture::for_paintable(&image.thumbnail);
+        picture.set_size_request(144, 90);
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        summary.append(&picture);
+        let fields = gtk::Box::new(Vertical, 6);
+        fields.set_valign(gtk::Align::Center);
+        fields.append(
+            &gtk::Label::builder()
+                .label(format!(
+                    "{w} × {h} px   ·   PNG   ·   {}",
+                    glib::format_size(image.size)
+                ))
+                .xalign(0.)
+                .css_classes(["setting-name"])
+                .build(),
+        );
+        let line = gtk::Box::new(Horizontal, 6);
+        let name = gtk::Entry::builder()
+            .text("Screenshot")
+            .hexpand(true)
+            .max_length(250)
+            .build();
+        name.update_property(&[gtk::accessible::Property::Label("Image name")]);
+        let extension = gtk::Label::new(Some(".png"));
+        line.append(&name);
+        line.append(&extension);
+        fields.append(&line);
+        summary.append(&fields);
+        body.append(&summary);
+        Self {
+            draft: RefCell::new(Some(image.draft)),
+            name,
+            extension,
+        }
+    }
+
+    fn filename(
+        &self,
+        random: bool,
+        jpeg: bool,
+        filter: Option<&gtk::FileFilter>,
+    ) -> Option<PathBuf> {
+        self.name.set_sensitive(!random);
+        let text = self.name.text();
+        let stem = if random {
+            glib::uuid_string_random().to_string()
+        } else {
+            text.trim().to_owned()
+        };
+        if stem.is_empty()
+            || stem.contains('/')
+            || matches!(stem.as_str(), "." | "..")
+            || stem.len() > 250
+        {
+            return None;
+        }
+        let suffix = if !jpeg {
+            ".png"
+        } else if matches_filter(filter, Path::new(&format!("{stem}.jpg")), "image/jpeg") {
+            ".jpg"
+        } else {
+            ".jpeg"
+        };
+        self.extension.set_text(suffix);
+        Some(PathBuf::from(format!("{stem}{suffix}")))
+    }
+}
+
+fn matches_filter(filter: Option<&gtk::FileFilter>, name: &Path, mime: &str) -> bool {
+    filter.is_none_or(|f| {
+        let candidate = gio::FileInfo::new();
+        candidate.set_display_name(&name.to_string_lossy());
+        candidate.set_content_type(mime);
+        f.match_(&candidate)
+    })
+}
+
 struct Editor {
+    paste: Option<Paste>,
     source: PathBuf,
     mime: String,
     size: u64,
@@ -277,19 +344,47 @@ impl Editor {
             self.strip.set_active(true);
             return;
         }
-        if let Some(filter) = &self.filter {
-            let candidate = gio::FileInfo::new();
-            candidate.set_display_name(&opts.name(&self.source).to_string_lossy());
-            candidate.set_content_type(if opts.quality.is_some() {
-                "image/jpeg"
-            } else {
-                &self.mime
-            });
-            if !filter.match_(&candidate) {
+        let jpeg = opts.quality.is_some();
+        let mime = if jpeg { "image/jpeg" } else { &self.mime };
+        let filter = self.filter.as_ref();
+        let name = if let Some(paste) = &self.paste {
+            let Some(name) = paste.filename(opts.random, jpeg, filter) else {
                 self.status
-                    .set_text("The new filename or format doesn’t match the active file filter.");
+                    .set_text("Enter a single file name without the extension.");
                 return;
+            };
+            name
+        } else {
+            opts.name(&self.source)
+        };
+        if !matches_filter(filter, &name, mime) {
+            self.status.set_text(if self.paste.is_some() && !jpeg && self.mode.is_sensitive() {
+                "PNG isn’t accepted. Choose JPEG compression to flatten transparency onto white."
+            } else {
+                "The new filename or format doesn’t match the active file filter."
+            });
+            return;
+        }
+        if let Some(paste) = &self.paste
+            && !opts.encode()
+        {
+            if confirm {
+                let Some(mut draft) = paste.draft.take() else {
+                    return;
+                };
+                if draft.rename(&name).is_err() {
+                    paste.draft.replace(Some(draft));
+                    self.status
+                        .set_text("Couldn’t rename the image. Try another name.");
+                    self.confirm.set_sensitive(true);
+                    return;
+                }
+                (self.send)(draft.deliver());
+            } else {
+                self.status.set_text("Original PNG and metadata retained");
+                self.confirm.set_sensitive(true);
             }
+            return;
         }
         if !opts.encode() && !confirm {
             self.confirm.set_sensitive(opts.random);
@@ -339,11 +434,12 @@ impl Editor {
                                 quality: Some(q),
                                 ..opts
                             },
+                            &name,
                         )?;
                         Ok((copy.size, copy))
                     })
                 } else {
-                    prepare(&root, &source, &mime, opts)
+                    prepare(&root, &source, &mime, opts, &name)
                 }
             })
             .await;
@@ -374,17 +470,31 @@ impl Editor {
 }
 
 pub fn page(
-    info: &gio::FileInfo,
+    input: Source,
     copy: bool,
     filter: Option<&gtk::FileFilter>,
     send: impl Fn(gio::File) + 'static,
 ) -> gtk::Box {
-    let source = crate::picker::file(info).path().unwrap();
-    let mime = info.content_type().unwrap_or_default().to_string();
-    let image = matches!(mime.as_str(), "image/jpeg" | "image/png");
     let body = gtk::Box::new(Vertical, 8);
     body.add_css_class("preferences");
-    let random = gtk::Switch::builder().active(true).build();
+    let (source, mime, size, title, paste) = match input {
+        Source::File(info) => (
+            crate::picker::file(info).path().unwrap(),
+            info.content_type().unwrap_or_default().to_string(),
+            info.size() as u64,
+            info.display_name().to_string(),
+            None,
+        ),
+        Source::Clipboard(image) => (
+            image.draft.path.clone(),
+            "image/png".to_owned(),
+            image.size,
+            "Sharing options".to_owned(),
+            Some(Paste::new(&body, image)),
+        ),
+    };
+    let image = matches!(mime.as_str(), "image/jpeg" | "image/png");
+    let random = gtk::Switch::builder().active(paste.is_none()).build();
     let strip = gtk::Switch::new();
     let mode = gtk::DropDown::from_strings(&["Off", "Quality", "Target size"]);
     let target_row = gtk::Box::new(Horizontal, 8);
@@ -419,11 +529,11 @@ pub fn page(
     let limit = gtk::DropDown::from_strings(&["Original", "1920 px", "1280 px", "800 px"]);
     let group = section(
         &body,
-        &format!(
-            "{}   ·   {}",
-            info.display_name(),
-            glib::format_size(info.size() as u64)
-        ),
+        &if paste.is_some() {
+            title
+        } else {
+            format!("{title}   ·   {}", glib::format_size(size))
+        },
     );
     row(
         &group,
@@ -450,10 +560,8 @@ pub fn page(
             "Maximum edge, no upscaling",
             &limit,
         );
-        let sample = gio::FileInfo::new();
-        sample.set_display_name("image.jpg");
-        sample.set_content_type("image/jpeg");
-        let allowed = filter.is_none_or(|f| f.match_(&sample));
+        let allowed = matches_filter(filter, Path::new("image.jpg"), "image/jpeg")
+            || (paste.is_some() && matches_filter(filter, Path::new("image.jpeg"), "image/jpeg"));
         mode.set_sensitive(allowed);
         let note = if !allowed {
             "The current filter excludes JPEG"
@@ -476,7 +584,13 @@ pub fn page(
         group.append(&quality);
         group.append(&target_row);
     }
-    let action = gtk::Button::with_label(if copy { "Copy file" } else { "Use copy" });
+    let action = gtk::Button::with_label(if copy {
+        "Copy file"
+    } else if paste.is_some() {
+        "Use image"
+    } else {
+        "Use copy"
+    });
     action.set_css_classes(&["confirm", "suggested-action"]);
     let status = gtk::Label::builder()
         .xalign(0.)
@@ -507,7 +621,8 @@ pub fn page(
     let editor = Rc::new(Editor {
         source,
         mime,
-        size: info.size() as u64,
+        size,
+        paste,
         filter: filter.cloned(),
         random,
         strip,
@@ -523,6 +638,33 @@ pub fn page(
         prepared: Default::default(),
         send: Box::new(send),
     });
+    if let Some(paste) = &editor.paste {
+        paste.name.connect_changed(glib::clone!(
+            #[weak]
+            editor,
+            move |_| editor.update(false)
+        ));
+        paste.name.connect_activate(glib::clone!(
+            #[weak]
+            editor,
+            move |_| {
+                if editor.confirm.is_sensitive() {
+                    editor.confirm.emit_clicked();
+                }
+            }
+        ));
+        page.connect_map(glib::clone!(
+            #[weak]
+            editor,
+            move |_| {
+                if editor.confirm.is_sensitive() {
+                    editor.confirm.grab_focus();
+                } else {
+                    editor.mode.grab_focus();
+                }
+            }
+        ));
+    }
     for switch in [&editor.random, &editor.strip] {
         switch.connect_active_notify(glib::clone!(
             #[weak]
@@ -563,6 +705,10 @@ pub fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn prepare(root: &Path, source: &Path, mime: &str, opts: Options) -> Result<Prepared, String> {
+        super::prepare(root, source, mime, opts, &opts.name(source))
+    }
+
     #[test]
     fn size_input_is_decimal_and_exact() {
         assert_eq!(bytes("10", true), Some(10_000_000));
@@ -643,12 +789,12 @@ mod tests {
             ..Default::default()
         };
         let result = prepare(root.path(), &file, "text/plain", opts).unwrap();
-        let path = result.file.clone();
+        let path = result.draft.path.clone();
         assert_ne!(path.file_name(), file.file_name());
         assert_eq!(path.extension().unwrap(), "txt");
         assert_eq!(fs::read(&path).unwrap(), fs::read(&file).unwrap());
         assert_eq!(
-            fs::metadata(result.dir.path())
+            fs::metadata(result.draft.path.parent().unwrap())
                 .unwrap()
                 .permissions()
                 .mode()

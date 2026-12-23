@@ -140,6 +140,8 @@ fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalLi
 
 struct Browser {
     pages: gtk::Stack,
+    pasting: Cell<bool>,
+    reading: RefCell<Option<glib::JoinHandle<()>>>,
     list: gtk::ListView,
     sorted: gtk::SortListModel,
     initial_scroll: Cell<bool>,
@@ -173,6 +175,10 @@ struct Browser {
 
 impl Browser {
     fn back(&self) {
+        self.pasting.set(false);
+        if let Some(task) = self.reading.take() {
+            task.abort();
+        }
         if let Some(page) = self.pages.child_by_name("detail") {
             self.pages.set_visible_child_name("files");
             self.pages.remove(&page);
@@ -185,7 +191,7 @@ impl Browser {
         }
     }
 
-    fn detail(self: &Rc<Self>, title: &str, content: &impl IsA<gtk::Widget>) {
+    fn detail(self: &Rc<Self>, title: &str, content: &impl IsA<gtk::Widget>) -> gtk::Box {
         self.back();
         for (button, _) in self.places.borrow().iter() {
             button.remove_css_class("active");
@@ -208,6 +214,76 @@ impl Browser {
         self.pages.add_named(&page, Some("detail"));
         self.pages.set_visible_child(&page);
         back.grab_focus();
+        head
+    }
+
+    fn share_page(self: &Rc<Self>, win: &gtk::Window, input: crate::share::Source) -> gtk::Box {
+        crate::share::page(
+            input,
+            self.copy,
+            self.filters.get(self.active.selected() as usize),
+            clone!(
+                #[weak(rename_to=b)]
+                self,
+                #[weak]
+                win,
+                move |output| {
+                    b.back();
+                    b.deliver(&win, vec![output]);
+                }
+            ),
+        )
+    }
+
+    fn paste(self: &Rc<Self>, win: &gtk::Window) {
+        let body = gtk::Box::new(Vertical, 0);
+        let message = gtk::Label::builder()
+            .label("Reading clipboard…")
+            .vexpand(true)
+            .wrap(true)
+            .build();
+        body.append(&message);
+        let head = self.detail("Clipboard image", &body);
+        self.pasting.set(true);
+        let again = gtk::Button::with_label("Paste again");
+        again.set_halign(gtk::Align::End);
+        again.set_hexpand(true);
+        again.connect_clicked(clone!(
+            #[weak(rename_to=b)]
+            self,
+            #[weak]
+            win,
+            move |_| b.paste(&win)
+        ));
+        head.append(&again);
+        let discard = gtk::Button::with_label("Discard");
+        discard.connect_clicked(clone!(
+            #[weak(rename_to=b)]
+            self,
+            move |_| b.back()
+        ));
+        head.append(&discard);
+        let weak = Rc::downgrade(self);
+        let window = win.downgrade();
+        let clipboard = win.clipboard();
+        let task = glib::spawn_future_local(async move {
+            let result = crate::clipboard::read(&clipboard).await;
+            let (Some(b), Some(win)) = (weak.upgrade(), window.upgrade()) else {
+                return;
+            };
+            b.reading.take();
+            match result {
+                Ok(image) => {
+                    body.remove(&message);
+                    body.append(&b.share_page(&win, crate::share::Source::Clipboard(image)));
+                }
+                Err(error) => {
+                    message.set_text(error);
+                    again.grab_focus();
+                }
+            }
+        });
+        self.reading.replace(Some(task));
     }
 
     // GTK anchors the first batch while later directories can sort above it.
@@ -432,7 +508,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         .default_height(560)
         .build();
     win.add_css_class("grabbler");
-    crate::share::expire();
+    crate::draft::expire();
     let prefs = Settings::load();
     prefs.style(&win);
     let root = gtk::Box::new(Horizontal, 0);
@@ -552,6 +628,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     sources.retain(|p| p != &home && p.is_dir());
     let b = Rc::new(Browser {
         pages,
+        pasting: Cell::new(false),
+        reading: RefCell::new(None),
         list: list.clone(),
         sorted,
         initial_scroll: Cell::new(false),
@@ -629,6 +707,24 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             b.place(&rail, name, icon, color, Some(path));
         }
     }
+    let paste = gtk::Button::new();
+    paste.set_css_classes(&["flat", "place"]);
+    paste.set_tooltip_text(Some("Paste image (Ctrl+V)"));
+    let line = gtk::Box::new(Horizontal, 10);
+    let tile = gtk::Image::from_icon_name("edit-paste-symbolic");
+    tile.set_css_classes(&["tile", "lavender"]);
+    line.append(&tile);
+    line.append(&gtk::Label::new(Some("Paste image")));
+    paste.set_child(Some(&line));
+    paste.set_visible(prefs.paste);
+    paste.connect_clicked(clone!(
+        #[weak]
+        b,
+        #[weak]
+        win,
+        move |_| b.paste(&win)
+    ));
+    rail.append(&paste);
     let hidden = gtk::CheckButton::with_label("Hidden files");
     hidden.set_valign(gtk::Align::End);
     hidden.set_vexpand(true);
@@ -642,6 +738,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         win,
         #[weak]
         hidden,
+        #[weak]
+        paste,
         move |_| {
             let settings = settings::page(
                 b.prefs.get(),
@@ -652,6 +750,8 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                     win,
                     #[weak]
                     hidden,
+                    #[weak]
+                    paste,
                     #[strong]
                     thumbs,
                     move |cfg| {
@@ -659,6 +759,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                         if old.hidden != cfg.hidden {
                             hidden.set_active(cfg.hidden);
                         }
+                        paste.set_visible(cfg.paste);
                         cfg.style(&win);
                         thumbs.enable(cfg.thumbnails);
                     }
@@ -676,21 +777,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
             if let [info] = b.selected().as_slice()
                 && info.file_type() == gio::FileType::Regular
             {
-                let page = crate::share::page(
-                    info,
-                    b.copy,
-                    b.filters.get(b.active.selected() as usize),
-                    clone!(
-                        #[weak]
-                        b,
-                        #[weak]
-                        win,
-                        move |output| {
-                            b.back();
-                            b.deliver(&win, vec![output]);
-                        }
-                    ),
-                );
+                let page = b.share_page(&win, crate::share::Source::File(info));
                 b.detail("Share a copy", &page);
             }
         }
@@ -854,7 +941,17 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         glib::Propagation::Proceed,
         move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
-            if b.pages.visible_child_name().as_deref() == Some("detail") {
+            let detail = b.pages.visible_child_name().as_deref() == Some("detail");
+            if ctrl
+                && key == gdk::Key::v
+                && b.prefs.get().paste
+                && (!detail || b.pasting.get())
+                && !gtk::prelude::GtkWindowExt::focus(&win).is_some_and(|w| w.is::<gtk::Editable>())
+            {
+                b.paste(&win);
+                return glib::Propagation::Stop;
+            }
+            if detail {
                 if key == gdk::Key::Escape || (ctrl && key == gdk::Key::comma) {
                     b.back();
                     return glib::Propagation::Stop;
@@ -911,6 +1008,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         _ => b.sources.is_empty().then_some(home),
     }));
     win.connect_close_request(move |_| {
+        b.back();
         if let Some(done) = b.finish.take() {
             done(None);
         }

@@ -11,6 +11,7 @@ pub struct Settings {
     accent: u32,
     corners: u32,
     pub thumbnails: bool,
+    pub paste: bool,
     pub hidden: bool,
     pub start: u32,
     pub quality: u32,
@@ -40,6 +41,7 @@ impl Settings {
             accent: index("Accent", 0),
             corners: index("Corners", 1),
             compact: flag("Compact", false),
+            paste: flag("PasteImage", true),
             thumbnails: flag("Thumbnails", true),
             hidden: flag("Hidden", false),
             gpu: flag("SystemRenderer", false),
@@ -52,6 +54,7 @@ impl Settings {
         let file = glib::KeyFile::new();
         for (key, value) in [
             ("Compact", self.compact),
+            ("PasteImage", self.paste),
             ("Thumbnails", self.thumbnails),
             ("Hidden", self.hidden),
             ("SystemRenderer", self.gpu),
@@ -238,6 +241,14 @@ pub fn page(current: Settings, apply: impl Fn(Settings) + 'static) -> gtk::Scrol
             current.hidden,
         ),
         (
+            &group,
+            "edit-paste-symbolic",
+            "mint",
+            "Paste image",
+            "Enable clipboard image import with Ctrl+V",
+            current.paste,
+        ),
+        (
             &preview,
             "folder-pictures-symbolic",
             "pink",
@@ -265,7 +276,8 @@ pub fn page(current: Settings, apply: impl Fn(Settings) + 'static) -> gtk::Scrol
             let field = match i {
                 0 => &mut cfg.compact,
                 1 => &mut cfg.hidden,
-                2 => &mut cfg.thumbnails,
+                2 => &mut cfg.paste,
+                3 => &mut cfg.thumbnails,
                 _ => &mut cfg.gpu,
             };
             *field = s.is_active();
@@ -303,6 +315,7 @@ mod tests {
             compact: true,
             accent: 2,
             corners: 0,
+            paste: false,
             thumbnails: false,
             hidden: true,
             start: 2,

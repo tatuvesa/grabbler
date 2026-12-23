@@ -42,6 +42,10 @@ pub(super) fn decoder() -> Rc<futures_util::lock::Mutex<()>> {
 }
 
 // Decode outside GTK and keep only a scaled PNG. No shell, original-size textures or disk cache.
+pub async fn clipboard_thumbnail(path: &Path) -> Result<gdk::Texture, String> {
+    render(gio::File::for_path(path), Kind::Image, 320, None).await
+}
+
 async fn render(
     file: gio::File,
     kind: Kind,

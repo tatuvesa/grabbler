@@ -1,6 +1,6 @@
 # Grabbler
 
-A small Rust and GTK4 file picker for Linux. Use it as a keyboard shortcut, a command-line picker, or an opt-in XDG Desktop Portal backend. Your file manager stays in place.
+A small Rust and GTK4 file picker for Linux. Launch it as a standalone app to paste screenshots, compress images and remove metadata from copies. It also works as a command-line picker or an opt-in XDG Desktop Portal backend. Your file manager stays in place.
 
 ## Screenshots
 
@@ -21,12 +21,18 @@ cargo build --release --locked
 ./target/release/grabbler --copy
 ```
 
+To add **Grabbler** to your app menu without changing your default picker, run `./install-user.sh` after building. The launcher opens this checkout’s release binary in Copy mode. Rebuild and reopen the app to test changes. If you move the checkout, rerun the script. To remove the launcher, delete `grabbler.desktop` in `$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`). Remove this local entry before switching to the Arch package.
+
 - **Copy mode** is what the desktop launcher runs. Select files and press Copy or Ctrl+Enter. Keep the window open until you paste if you have no clipboard manager. Drag an individual row to another app to share that file.
 - **CLI mode** prints one path per line, then exits. Try `grabbler -m ~/Downloads` for multiple files. Cancel returns status 1. The text format is unsuitable for names containing newlines.
 - **Recent** merges regular files directly inside the XDG Downloads, Pictures, Videos and Pictures/Screenshots folders, newest modification first. It skips missing locations and falls back to Home if none exist. There is no recursive index or persistent history in this view.
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+V | Paste a clipboard image when browsing, or paste text in a text field |
+| Alt+Left / Alt+Right | Back / forward |
+| F2 | Rename the selected item without overwriting an existing file |
+| Ctrl+Shift+N | Create a folder in the current directory |
 | Space | Preview one selected file, or close the preview |
 | Ctrl+, | Open Settings in the current window |
 | Ctrl+Shift+S | Prepare a share copy of one selected file |
@@ -36,6 +42,19 @@ cargo build --release --locked
 | Ctrl+H | Toggle hidden files |
 | Ctrl+Enter | Confirm the selection |
 | Esc | Close or cancel |
+
+Right-click a row to copy the file or path, open it with its default app, reveal it in the file manager, rename it or view properties.
+
+## Paste a screenshot
+
+![Grabbler 0.4.0 reviewing a pasted screenshot in standalone Copy mode](docs/screenshots/clipboard.png)
+
+Copy a screenshot, then choose **Paste image** or press **Ctrl+V** in Grabbler. The in-window preview shows the dimensions and file size. Edit the name without its extension and press **Enter** to confirm. **Paste again** replaces the draft. **Discard** or **Escape** returns to the previous view.
+
+- **Copy file** puts a file selection on the clipboard. Until you confirm, the original clipboard stays available. In a portal upload dialog, **Use image** returns a local file URI. In CLI mode it prints the path.
+- Grabbler reads the clipboard only when asked. External apps must offer PNG. Grabbler can also use an in-process GTK texture. Limits are 48 MiB, 32 megapixels and 16,384 pixels per side. The preview uses glycin.
+- An unchanged PNG keeps its original bytes, including any metadata. You can randomize its name, strip metadata, resize it or use JPEG compression. If a filter requires JPEG, choose **Quality** or **Target size** explicitly. Transparency becomes white.
+- Drafts use the same private cache as share copies. Discarding removes the draft. Confirmed files remain available after the picker closes. Grabbler keeps no clipboard history. Disable **Paste image** in Settings to hide the action and disable its shortcut.
 
 ## Share a copy
 
@@ -85,7 +104,7 @@ org.freedesktop.impl.portal.FileChooser=grabbler
 
 4. Log out and back in. Try an attachment in an app configured to use portals. To undo, restore the previous file or remove the override file you created and log in again. Do this before uninstalling.
 
-Grabbler handles ordinary OpenFile requests with its own UI, including filters and multi-select. Folder requests, SaveFile, SaveFiles and nonempty application choices use GTK's in-process chooser. Results are local file URIs. The backend stays running after activation. Wayland parent handles are supported where the compositor allows it. X11 parent positioning, remote locations and clipboard image imports are still pending.
+Grabbler handles ordinary OpenFile requests with its own UI, including filters and multi-select. Folder requests, SaveFile, SaveFiles and nonempty application choices use GTK's in-process chooser. Results are local file URIs. The backend stays running after activation. Wayland parent handles are supported where the compositor allows it. X11 parent positioning and remote locations are still pending.
 
 ## Checks
 
@@ -93,31 +112,23 @@ Grabbler handles ordinary OpenFile requests with its own UI, including filters a
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-cargo build --locked
-tests/portal.sh
+cargo build --release --locked
+tests/portal.sh target/release/grabbler
 ```
 
-The smoke test needs a standard Arch install of xdg-desktop-portal, python-gobject, xorg-server-xvfb, xorg-xauth, xdotool and dbus. It runs the public portal on a private session bus and X display with temporary files. Pass a binary path to test a release build. It doesn't test Flatpak document grants, real compositor parenting or browser settings.
+The smoke test needs a standard Arch install of xdg-desktop-portal, python-gobject, xorg-server-xvfb, xorg-xauth, xdotool and dbus. It runs the public portal on a private session bus and X display with temporary files. With no argument it uses the debug build. Install ImageMagick to exercise JPEG conversion and metadata stripping in the tests. It doesn't test Flatpak document grants, real compositor parenting or browser settings.
 
 ## Roadmap
 
-The checklist starts from **0.3.1**. The first milestone is the recommended next release. Later sections are proposals, grouped by the problems they solve. Keep the common path fast, keep expensive tools optional, and always make it clear which file the receiving app will get.
+### 0.4.0 · Attach a screenshot from the clipboard
 
-### Next milestone · 0.4.0 · Attach a screenshot from the clipboard
+- [x] Read PNG on demand, validate size and dimensions, and show a scaled preview with an editable name.
+- [x] Reuse private drafts, sharing controls, active file filters and the existing CLI, Copy and portal delivery paths.
+- [x] Add a setting for clipboard import and test cancellation, repeated paste, transparent 4K PNG, malformed data, text input and JPEG conversion on a private session bus.
+- [x] Verify a Firefox attachment on Wayland.
+- [ ] Verify that a sandboxed client can read the confirmed file through a Flatpak document grant.
 
-**Goal:** Take a screenshot, click Attach in a browser, press Ctrl+V in Grabbler, inspect the image and press Enter. The browser receives a file without an intermediate trip through a screenshot editor or file manager.
-
-- [ ] **Start with a PNG round trip.** In [the picker](src/picker.rs), add a Paste image action and Ctrl+V. Read the clipboard asynchronously only on request. Leave ordinary paste alone when a text field has focus.
-- [ ] Add a small `src/clipboard.rs` module. Prefer offered PNG bytes, support a texture fallback, and check dimensions and byte limits before decoding large images. Handle an empty clipboard, unsupported data and a clipboard owner that disappears.
-- [ ] Show the pasted image in the current window with a thumbnail, dimensions, size and an editable suggested name. Offer Paste again, Discard and Use image. Escape should return to the previous folder, selection, query and scroll position.
-- [ ] Extract the private temporary-file lifecycle from [Share a copy](src/share.rs). Reuse it for pasted images. Discard abandoned drafts promptly and keep confirmed files available after the picker closes.
-- [ ] Allow the existing resize, metadata, random-name and target-size controls on a pasted image. Avoid writing a second full-size copy when no conversion is needed.
-- [ ] Respect the requesting app’s active filter. If PNG is excluded but JPEG is allowed, offer conversion and explain how transparent pixels will look. Never return an incompatible file silently.
-- [ ] Return a local file URI through [the portal](src/portal.rs), a path in CLI mode and a file selection in Copy mode. Leave the clipboard unchanged until the user explicitly chooses Copy.
-- [ ] Add a setting to hide the clipboard action. Keep clipboard contents out of logs, Recent and persistent history.
-- [ ] Add a private-session test that supplies a known image, accepts it, verifies the returned bytes after the dialog closes, then repeats with cancellation. Cover a text-only clipboard, JPEG-only filter, repeated paste, transparent PNG and a 4K screenshot.
-
-**Ready to ship when** the workflow works with a real Firefox attachment dialog on Wayland, a sandboxed client can still read the confirmed file, cancellation leaves no draft, and opening the picker without pasting does no clipboard decoding.
+Later sections are proposals, grouped by the problems they solve. Keep the common path fast, keep expensive tools optional, and always make it clear which file the receiving app will get.
 
 ### High priority · Make Grabbler a dependable default picker
 
@@ -142,7 +153,7 @@ The checklist starts from **0.3.1**. The first milestone is the recommended next
 
 #### Navigation and search
 
-- [ ] Add Back and Forward history with Alt+Left, Alt+Right and mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
+- [ ] Extend Back and Forward history with mouse side buttons. Restore the query, focus, selection and scroll offset for each location.
 - [ ] Make the path heading clickable breadcrumbs. Ctrl+L should open a location field with completion for absolute paths, `~/`, pasted file URIs and mounted drives.
 - [ ] Add pinning, reordering and renaming of sidebar bookmarks. Pick up standard GTK bookmarks and XDG folders, including localized names.
 - [ ] Add mounted volumes, removable drives and an eject action through GIO. Recover gracefully if a drive disappears during browsing or preview.
@@ -165,7 +176,7 @@ The checklist starts from **0.3.1**. The first milestone is the recommended next
 
 - [ ] Build a selection tray for multi-select requests and Copy mode. Collect files across folders and searches, reorder them, remove individual items and show total size.
 - [ ] Support dragging the whole selection out of Grabbler and dropping files into the tray. Highlight missing, duplicate and incompatible files before confirmation.
-- [ ] Add a context menu for Copy file, Copy path, Copy URI, Reveal in file manager, Open with and File details. Keep the picker open when inspecting a file externally.
+- [ ] Extend the context menu with Copy URI and an Open with application chooser alongside the existing default-app action.
 - [ ] Extend Share a copy to batches. Show per-file progress, errors and cancellation, and let users review the final list before returning it.
 - [ ] Give each prepared file a unique random name or use a pattern such as `holiday-001.jpg`. Preview names and resolve collisions without modifying originals.
 - [ ] Offer a ZIP copy of a selection when the destination accepts archives. Avoid leaking absolute paths and handle duplicate basenames.
