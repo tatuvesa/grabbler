@@ -168,11 +168,21 @@ impl Browser {
         self.load(path);
     }
 
-    pub(super) fn restore_query(&self) {
+    pub(super) fn visible_rows(&self) -> Vec<gtk::ListItem> {
+        self.nav
+            .rows
+            .borrow()
+            .iter()
+            .filter_map(|r| r.upgrade())
+            .collect()
+    }
+
+    pub(super) fn restore_query(self: &Rc<Self>) {
         let pending = self.nav.pending.borrow();
         let query = pending.as_ref().map_or("", |v| v.query.as_str());
-        self.query.replace(query.to_lowercase());
+        self.query.replace(search::Query::parse(query));
         self.search.set_text(query);
+        self.refresh_chips();
     }
 
     pub(super) fn restore_view(&self) {

@@ -1,6 +1,7 @@
 mod actions;
 mod navigation;
 mod places;
+mod search;
 mod tray;
 mod view;
 use crate::{
@@ -121,6 +122,7 @@ fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalLi
             recycle.unbind(&icon);
         }
     });
+    let bind_weak = Rc::downgrade(browser);
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -129,15 +131,42 @@ fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalLi
         set_file_icon(&icon, &info);
         thumbs.bind(&icon, &info);
         let names = icon.next_sibling().unwrap();
-        names
-            .first_child()
-            .and_downcast::<gtk::Label>()
-            .unwrap()
-            .set_text(&info.display_name());
-        let parent = file(&info)
-            .parent()
-            .and_then(|p| p.basename())
+        let title = names.first_child().and_downcast::<gtk::Label>().unwrap();
+        let display_name = info.display_name();
+        title.set_text(&display_name);
+        let (needle, sub_root) = bind_weak
+            .upgrade()
+            .map(|b| {
+                let needle = b.query.borrow().text.clone();
+                let root = b
+                    .subfolders
+                    .active
+                    .get()
+                    .then(|| b.subfolders.root.borrow().clone())
+                    .flatten();
+                (needle, root)
+            })
             .unwrap_or_default();
+        search::apply_highlight(&title, &display_name, &needle);
+        let parent_text = if let Some(root) = sub_root
+            && let Some(full) = file(&info).path()
+            && let Some(rel) = full.parent().and_then(|p| p.strip_prefix(&root).ok())
+        {
+            if rel.as_os_str().is_empty() {
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                rel.display().to_string()
+            }
+        } else {
+            file(&info)
+                .parent()
+                .and_then(|p| p.basename())
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        };
         let date = info
             .modification_date_time()
             .and_then(|d| d.to_local().ok())
@@ -147,7 +176,7 @@ fn rows(thumbs: Rc<preview::Thumbnails>, browser: &Rc<Browser>) -> gtk::SignalLi
             .last_child()
             .and_downcast::<gtk::Label>()
             .unwrap()
-            .set_text(&format!("{}  ·  {}", parent.display(), date));
+            .set_text(&format!("{parent_text}  ·  {date}"));
         let size = if info.file_type() == gio::FileType::Directory {
             "Folder".into()
         } else {
@@ -169,10 +198,13 @@ struct Browser {
     sorted: gtk::SortListModel,
     initial_scroll: Cell<bool>,
     dirs: gio::ListStore,
+    merged: gtk::FlattenListModel,
     selection: gtk::SelectionModel,
     filter: gtk::CustomFilter,
     sorter: gtk::CustomSorter,
     view: gtk::MenuButton,
+    chips_bar: gtk::Box,
+    subfolders: search::SubfolderSearch,
     kind: Cell<view::Kind>,
     sort: Cell<view::Sort>,
     current: RefCell<Option<PathBuf>>,
@@ -196,7 +228,7 @@ struct Browser {
     prefs: Cell<Settings>,
     preview: gtk::Button,
     share: gtk::Button,
-    query: RefCell<String>,
+    query: RefCell<search::Query>,
     copy: bool,
     finish: RefCell<Option<Finish>>,
 }
@@ -315,10 +347,12 @@ impl Browser {
     fn scroll_after_load(&self) {
         if self.initial_scroll.get()
             && self.sorted.pending() == 0
+            && !self.subfolders.scanning.get()
             && self
                 .dirs
-                .iter::<gtk::DirectoryList>()
+                .iter::<gio::ListModel>()
                 .flatten()
+                .filter_map(|m| m.downcast::<gtk::DirectoryList>().ok())
                 .all(|d| !d.is_loading())
         {
             self.initial_scroll.set(false);
@@ -326,18 +360,207 @@ impl Browser {
         }
     }
 
-    fn load(self: &Rc<Self>, path: Option<PathBuf>) {
-        self.update_path(path.as_deref());
-        self.places.sync_active(path.as_deref(), false);
-        self.initial_scroll.set(false);
+    fn refresh_highlights(&self) {
+        let needle = self.query.borrow().text.clone();
+        for item in self.visible_rows() {
+            let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
+                continue;
+            };
+            let Some(title) = item
+                .child()
+                .and_then(|row| row.first_child())
+                .and_then(|icon| icon.next_sibling())
+                .and_then(|names| names.first_child())
+                .and_downcast::<gtk::Label>()
+            else {
+                continue;
+            };
+            search::apply_highlight(&title, &info.display_name(), &needle);
+        }
+    }
+
+    pub(super) fn refresh_chips(self: &Rc<Self>) {
+        let bar = &self.chips_bar;
+        while let Some(child) = bar.first_child() {
+            bar.remove(&child);
+        }
+        type Action = Box<dyn Fn(&Rc<Browser>)>;
+        let add_chip = |text: &str, tooltip: &str, action: Action| {
+            let line = gtk::Box::new(Horizontal, 4);
+            line.append(&gtk::Label::new(Some(text)));
+            let close = gtk::Image::from_icon_name("window-close-symbolic");
+            close.set_pixel_size(12);
+            line.append(&close);
+            let btn = gtk::Button::builder()
+                .child(&line)
+                .css_classes(["flat", "chip"])
+                .focus_on_click(false)
+                .tooltip_text(tooltip)
+                .build();
+            btn.connect_clicked(clone!(
+                #[weak(rename_to=b)]
+                self,
+                move |_| action(&b)
+            ));
+            bar.append(&btn);
+        };
+        if self.kind.get() != view::Kind::All {
+            let name = self.kind.get().label();
+            add_chip(
+                name,
+                "Clear quick filter (Alt+0)",
+                Box::new(|b| b.quick_filter(0)),
+            );
+        }
+        let chips = self.query.borrow().chips.clone();
+        for chip in chips {
+            let raw = chip.raw.clone();
+            add_chip(
+                &chip.label,
+                "Remove filter",
+                Box::new(move |b| {
+                    let next = search::remove_token(&b.search.text(), &raw);
+                    b.search.set_text(&next);
+                }),
+            );
+        }
+        if self.subfolders.active.get() {
+            let text = if self.subfolders.scanning.get() {
+                "Subfolders · Scanning…"
+            } else {
+                "Subfolders"
+            };
+            add_chip(
+                text,
+                "Stop subfolder search (Alt+S)",
+                Box::new(|b| b.stop_subfolder_search(true)),
+            );
+        } else if self.current.borrow().is_some() && !self.query.borrow().is_empty() {
+            let line = gtk::Box::new(Horizontal, 5);
+            let icon = gtk::Image::from_icon_name("folder-saved-search-symbolic");
+            icon.set_pixel_size(14);
+            line.append(&icon);
+            line.append(&gtk::Label::new(Some("Search subfolders")));
+            let btn = gtk::Button::builder()
+                .child(&line)
+                .css_classes(["flat", "chip", "action"])
+                .focus_on_click(false)
+                .tooltip_text("Search inside subfolders (Alt+S)")
+                .build();
+            btn.connect_clicked(clone!(
+                #[weak(rename_to=b)]
+                self,
+                move |_| b.start_subfolder_search()
+            ));
+            bar.append(&btn);
+        }
+        bar.set_visible(bar.first_child().is_some());
+    }
+
+    fn stop_subfolder_search(self: &Rc<Self>, reload_folder: bool) {
+        self.subfolders.stop_worker();
+        let was_active = self.subfolders.active.replace(false);
+        self.subfolders.skipped_network.set(false);
+        self.subfolders.capped.set(false);
+        self.subfolders.root.take();
+        self.subfolders.store.remove_all();
+        if reload_folder && was_active {
+            let path = self.current.borrow().clone();
+            self.load_dirs(path.as_deref());
+            self.refresh_chips();
+            self.refresh();
+        }
+    }
+
+    fn toggle_subfolder_search(self: &Rc<Self>) {
+        if self.current.borrow().is_none() {
+            return;
+        }
+        if self.subfolders.active.get() {
+            self.stop_subfolder_search(true);
+        } else {
+            self.start_subfolder_search();
+        }
+    }
+
+    fn start_subfolder_search(self: &Rc<Self>) {
+        let Some(root) = self.current.borrow().clone() else {
+            return;
+        };
+        self.subfolders.stop_worker();
+        self.subfolders.active.set(true);
+        self.subfolders.scanning.set(true);
+        self.subfolders.skipped_network.set(false);
+        self.subfolders.capped.set(false);
+        self.subfolders.root.replace(Some(root.clone()));
+        self.subfolders.store.remove_all();
         self.dirs.remove_all();
-        self.current.replace(path.clone());
-        self.watch_directory(path.as_deref());
-        self.restore_query();
-        self.filter.changed(gtk::FilterChange::Different);
-        self.sorter.changed(gtk::SorterChange::Different);
+        self.dirs.append(&self.subfolders.store);
+        self.initial_scroll.set(false);
+        self.refresh_chips();
+        self.refresh();
+
+        let query = self.query.borrow().clone();
+        let hidden = self.hidden.get();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.subfolders.cancel.replace(Some(cancelled.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel_worker = cancelled.clone();
+        gio::spawn_blocking(move || {
+            search::walk_subfolders(&root, &query, hidden, &cancel_worker, &tx);
+        });
+
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(std::time::Duration::from_millis(35), move || {
+            let Some(b) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                return glib::ControlFlow::Break;
+            }
+            let mut batch_infos = Vec::new();
+            let mut finished = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(search::WalkEvent::Batch(entries)) => {
+                        batch_infos.extend(entries.iter().map(search::WalkEntry::to_file_info));
+                    }
+                    Ok(search::WalkEvent::Done {
+                        skipped_network,
+                        capped,
+                    }) => {
+                        finished = Some((skipped_network, capped));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        finished = Some((false, false));
+                        break;
+                    }
+                }
+            }
+            if !batch_infos.is_empty() {
+                let pos = b.subfolders.store.n_items();
+                b.subfolders.store.splice(pos, 0, &batch_infos);
+            }
+            if let Some((skipped_network, capped)) = finished {
+                b.subfolders.scanning.set(false);
+                b.subfolders.skipped_network.set(skipped_network);
+                b.subfolders.capped.set(capped);
+                b.subfolders.timer.take();
+                b.refresh_chips();
+                b.refresh();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        self.subfolders.timer.replace(Some(id));
+    }
+
+    fn load_dirs(self: &Rc<Self>, path: Option<&std::path::Path>) {
+        self.dirs.remove_all();
         let paths = path
-            .map(|p| vec![p])
+            .map(|p| vec![p.to_owned()])
             .unwrap_or_else(|| self.sources.clone());
         for p in paths {
             let dir = gtk::DirectoryList::new(
@@ -356,7 +579,21 @@ impl Browser {
             ));
             self.dirs.append(&dir);
         }
+    }
+
+    fn load(self: &Rc<Self>, path: Option<PathBuf>) {
+        self.stop_subfolder_search(false);
+        self.update_path(path.as_deref());
+        self.places.sync_active(path.as_deref(), false);
+        self.initial_scroll.set(false);
+        self.current.replace(path.clone());
+        self.watch_directory(path.as_deref());
+        self.restore_query();
+        self.filter.changed(gtk::FilterChange::Different);
+        self.sorter.changed(gtk::SorterChange::Different);
+        self.load_dirs(path.as_deref());
         self.initial_scroll.set(true);
+        self.refresh_chips();
         self.refresh();
         self.scroll_after_load();
     }
@@ -406,18 +643,43 @@ impl Browser {
         } else {
             match selected.len() {
                 0 if count == 0 => {
-                    let dirs = self
+                    let dirs: Vec<_> = self
                         .dirs
-                        .iter::<gtk::DirectoryList>()
+                        .iter::<gio::ListModel>()
                         .flatten()
-                        .collect::<Vec<_>>();
-                    if dirs.iter().any(|d| d.is_loading()) {
+                        .filter_map(|m| m.downcast::<gtk::DirectoryList>().ok())
+                        .collect();
+                    if self.subfolders.scanning.get() {
+                        "Searching subfolders…".into()
+                    } else if dirs.iter().any(|d| d.is_loading()) {
                         "Loading…".into()
                     } else if let Some(e) = dirs.iter().find_map(|d| d.error()) {
                         e.message().to_string()
+                    } else if let Some(reason) = self.exclusion_summary() {
+                        reason
+                    } else if self.subfolders.active.get() && self.subfolders.skipped_network.get()
+                    {
+                        "No matches · Skipped network mount".into()
                     } else {
                         "No matching files".into()
                     }
+                }
+                0 if self.subfolders.active.get() => {
+                    let mut text = if self.subfolders.scanning.get() {
+                        format!("{count} matches · Searching subfolders…")
+                    } else {
+                        format!(
+                            "{count} {} in subfolders",
+                            if count == 1 { "match" } else { "matches" }
+                        )
+                    };
+                    if self.subfolders.skipped_network.get() {
+                        text.push_str(" · Skipped network mount");
+                    }
+                    if self.subfolders.capped.get() {
+                        text.push_str(" · Limit reached");
+                    }
+                    text
                 }
                 0 => format!("{count} items"),
                 1 => selected[0].display_name().to_string(),
@@ -698,7 +960,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     nav.append(tools);
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Search"));
-    search.set_tooltip_text(Some("Search within this view (Ctrl+F)"));
+    search.set_tooltip_text(Some("Search names, ext:png, size:<10MB, today (Ctrl+F)"));
     search.set_width_chars(6);
     search.set_max_width_chars(15);
     tools.append(&search);
@@ -717,11 +979,16 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
     config.set_tooltip_text(Some("Settings (Ctrl+,)"));
     tools.append(&config);
 
+    let chips_bar = gtk::Box::new(Horizontal, 6);
+    chips_bar.add_css_class("chips");
+    chips_bar.set_visible(false);
+    panel.append(&chips_bar);
+
     // GIO enumerates each location asynchronously. ListView recycles visible rows.
-    let dirs = gio::ListStore::new::<gtk::DirectoryList>();
+    let dirs = gio::ListStore::new::<gio::ListModel>();
     let merged = gtk::FlattenListModel::new(Some(dirs.clone()));
     let filter = gtk::CustomFilter::new(|_| true);
-    let filtered = gtk::FilterListModel::new(Some(merged), Some(filter.clone()));
+    let filtered = gtk::FilterListModel::new(Some(merged.clone()), Some(filter.clone()));
     let sorter = gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal);
     let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
     sorted.set_incremental(true);
@@ -811,10 +1078,13 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         sorted,
         initial_scroll: Cell::new(false),
         dirs,
+        merged,
         selection,
         filter,
         sorter,
         view,
+        chips_bar,
+        subfolders: search::SubfolderSearch::new(),
         kind: Default::default(),
         sort: Default::default(),
         current: RefCell::new(None),
@@ -984,7 +1254,12 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         b,
         move |button| {
             b.hidden.set(button.is_active());
-            b.filter.changed(gtk::FilterChange::Different);
+            if b.subfolders.active.get() {
+                b.start_subfolder_search();
+            } else {
+                b.filter.changed(gtk::FilterChange::Different);
+                b.refresh();
+            }
         }
     ));
     b.filter.set_filter_func(clone!(
@@ -1002,9 +1277,10 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         move |x, y| {
             let x = x.downcast_ref::<gio::FileInfo>().unwrap();
             let y = y.downcast_ref::<gio::FileInfo>().unwrap();
+            let query = b.query.borrow();
             b.sort
                 .get()
-                .compare(x, y, b.current.borrow().is_none())
+                .compare(x, y, b.current.borrow().is_none(), &query.text)
                 .into()
         }
     ));
@@ -1036,10 +1312,22 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         #[weak]
         b,
         move |entry| {
-            let text = entry.text().to_lowercase();
-            if *b.query.borrow() != text {
-                b.query.replace(text);
-                b.filter.changed(gtk::FilterChange::Different);
+            let parsed = search::Query::parse(&entry.text());
+            let changed = {
+                let prev = b.query.borrow();
+                prev.text != parsed.text || prev.chips != parsed.chips
+            };
+            if changed {
+                b.query.replace(parsed);
+                if b.subfolders.active.get() {
+                    b.start_subfolder_search();
+                } else {
+                    b.filter.changed(gtk::FilterChange::Different);
+                    b.sorter.changed(gtk::SorterChange::Different);
+                    b.refresh_highlights();
+                    b.refresh_chips();
+                    b.refresh();
+                }
             }
         }
     ));
@@ -1049,8 +1337,10 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         #[weak]
         win,
         move |entry| {
-            b.query.replace(entry.text().to_lowercase());
+            let parsed = search::Query::parse(&entry.text());
+            b.query.replace(parsed);
             b.filter.changed(gtk::FilterChange::Different);
+            b.sorter.changed(gtk::SorterChange::Different);
             if let Some(first) = b.selection.item(0).and_downcast() {
                 b.choose(&win, vec![first]);
             }
@@ -1174,6 +1464,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
                 }
                 gdk::Key::Left if alt => b.travel(false),
                 gdk::Key::Right if alt => b.travel(true),
+                gdk::Key::s | gdk::Key::S if alt && !ctrl => b.toggle_subfolder_search(),
                 gdk::Key::N | gdk::Key::n
                     if ctrl && mods.contains(gdk::ModifierType::SHIFT_MASK) =>
                 {
@@ -1229,6 +1520,7 @@ pub fn open(req: Request, finish: Finish) -> gtk::Window {
         _ => b.sources.is_empty().then_some(home),
     }));
     win.connect_close_request(move |_| {
+        b.subfolders.stop_worker();
         b.back();
         b.places.disconnect();
         if let Some(done) = b.finish.take() {

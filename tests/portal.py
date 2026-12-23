@@ -285,3 +285,35 @@ seq_paths = [Path.from_uri(u) for u in result["uris"]]
 assert [p.name for p in seq_paths] == ["holiday-001.txt", "holiday-002.txt"], seq_paths
 assert seq_paths[0].read_text() == (downloads / "other.txt").read_text()
 assert seq_paths[1].read_text() == "ok"
+
+# Fuzzy search ranks exact and prefix matches before subsequence matches.
+search_dir = home / "Documents/SearchLab"
+nested = search_dir / "deep/nested"
+nested.mkdir(parents=True)
+(search_dir / "r_e_p_o_r_t.txt").write_text("fuzzy")
+(search_dir / "report-draft.txt").write_text("prefix")
+(search_dir / "report.txt").write_text("exact")
+(search_dir / "big.png").write_bytes(b"\x89PNG" + b"0" * 5000)
+(search_dir / "tiny.png").write_bytes(b"\x89PNG" + b"0" * 40)
+(nested / "hidden-treasure.png").write_bytes(b"\x89PNG" + b"0" * 80)
+# Circular symlink must never hang subfolder search.
+(nested / "loop").symlink_to(search_dir)
+
+choose("OpenFile", {"current_folder": variant("ay", bytes(search_dir) + b"\0")},
+       "key ctrl+f r e p o r t sleep 0.3 key Return",
+       ["Documents/SearchLab/report.txt"])
+
+# Fuzzy subsequence match finds non-contiguous characters.
+choose("OpenFile", {"current_folder": variant("ay", bytes(search_dir) + b"\0")},
+       "key ctrl+f r p d f t sleep 0.3 key Return",
+       ["Documents/SearchLab/report-draft.txt"])
+
+# Structured queries filter by extension, size, and date.
+choose("OpenFile", {"current_folder": variant("ay", bytes(search_dir) + b"\0")},
+       "key ctrl+f e x t colon p n g space s i z e colon less 1 k b space t o d a y sleep 0.4 key Return",
+       ["Documents/SearchLab/tiny.png"])
+
+# Explicit Search subfolders (Alt+S) streams nested matches and skips symlink loops.
+choose("OpenFile", {"current_folder": variant("ay", bytes(search_dir) + b"\0")},
+       "key ctrl+f t r e a s u r e space e x t colon p n g sleep 0.2 key alt+s sleep 0.8 key Return",
+       ["Documents/SearchLab/deep/nested/hidden-treasure.png"])

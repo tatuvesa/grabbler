@@ -1,7 +1,7 @@
 use super::*;
 use std::cmp::Ordering;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
     #[default]
     All,
@@ -35,7 +35,7 @@ const FILTERS: [(Kind, &str, &str, &str); 5] = [
 ];
 
 impl Kind {
-    fn matches(self, mime: &str) -> bool {
+    pub(super) fn matches(self, mime: &str) -> bool {
         match self {
             Self::All => true,
             Self::Images => mime.starts_with("image/"),
@@ -76,9 +76,15 @@ impl Kind {
             ),
         }
     }
+    pub(super) fn label(self) -> &'static str {
+        FILTERS
+            .iter()
+            .find(|(k, ..)| *k == self)
+            .map_or("All files", |(_, name, ..)| *name)
+    }
 }
 
-fn partial(name: &str) -> bool {
+pub(super) fn partial(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         ext.eq_ignore_ascii_case("part") || ext.eq_ignore_ascii_case("crdownload")
     })
@@ -139,7 +145,29 @@ impl Sort {
         }
     }
 
-    pub(super) fn compare(self, a: &gio::FileInfo, b: &gio::FileInfo, recent: bool) -> Ordering {
+    pub(super) fn compare(
+        self,
+        a: &gio::FileInfo,
+        b: &gio::FileInfo,
+        recent: bool,
+        query: &str,
+    ) -> Ordering {
+        if !query.is_empty() {
+            let ma = search::fuzzy_match(&a.display_name(), query);
+            let mb = search::fuzzy_match(&b.display_name(), query);
+            if let (Some(ma), Some(mb)) = (ma, mb) {
+                let tier = mb.tier.cmp(&ma.tier);
+                if tier != Ordering::Equal {
+                    return tier;
+                }
+                if self.key == Key::Automatic {
+                    let score = mb.score.cmp(&ma.score);
+                    if score != Ordering::Equal {
+                        return score;
+                    }
+                }
+            }
+        }
         if !recent && !self.mix_folders {
             let folders = (b.file_type() == gio::FileType::Directory)
                 .cmp(&(a.file_type() == gio::FileType::Directory));
@@ -195,11 +223,104 @@ impl Browser {
             }
             _ => return false,
         }
-        let query = self.query.borrow();
-        query.is_empty() || name.to_lowercase().contains(query.as_str())
+        self.query.borrow().check_info(info).is_ok()
     }
 
-    pub(super) fn quick_filter(&self, index: usize) {
+    pub(super) fn exclusion_summary(&self) -> Option<String> {
+        let total = self.merged.n_items();
+        if total == 0 {
+            return None;
+        }
+        let sample = total.min(500);
+        let mut hidden = 0usize;
+        let mut quick = 0usize;
+        let mut app = 0usize;
+        let mut ext = 0usize;
+        let mut size = 0usize;
+        let mut date = 0usize;
+        let mut kind_q = 0usize;
+        let mut name = 0usize;
+        let query = self.query.borrow();
+        let active_filter = self.filters.get(self.active.selected() as usize);
+        let qk = self.kind.get();
+        let in_folder = self.current.borrow().is_some();
+
+        for i in 0..sample {
+            let Some(info) = self.merged.item(i).and_downcast::<gio::FileInfo>() else {
+                continue;
+            };
+            let display = info.display_name();
+            if !self.hidden.get()
+                && (info.is_hidden()
+                    || (info.file_type() == gio::FileType::Regular && partial(&display)))
+            {
+                hidden += 1;
+                continue;
+            }
+            match info.file_type() {
+                gio::FileType::Directory if in_folder => {}
+                gio::FileType::Regular => {
+                    if qk != Kind::All && !qk.matches(&info.content_type().unwrap_or_default()) {
+                        quick += 1;
+                        continue;
+                    }
+                    if let Some(f) = active_filter
+                        && !f.match_(&info)
+                    {
+                        app += 1;
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            if let Err(reason) = query.check_info(&info) {
+                match reason {
+                    search::Exclusion::Ext => ext += 1,
+                    search::Exclusion::Size => size += 1,
+                    search::Exclusion::Date => date += 1,
+                    search::Exclusion::Type => kind_q += 1,
+                    search::Exclusion::Name => name += 1,
+                }
+            }
+        }
+
+        let mut parts = Vec::new();
+        if ext > 0 {
+            parts.push(format!("{ext} excluded by ext filter"));
+        }
+        if size > 0 {
+            parts.push(format!("{size} excluded by size filter"));
+        }
+        if date > 0 {
+            parts.push(format!("{date} excluded by date filter"));
+        }
+        if kind_q > 0 {
+            parts.push(format!("{kind_q} excluded by type filter"));
+        }
+        if quick > 0 {
+            parts.push(format!("{quick} excluded by {} filter", qk.label()));
+        }
+        if app > 0 {
+            let fname = active_filter
+                .and_then(|f| f.name())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "file".into());
+            parts.push(format!("{app} excluded by {fname} filter"));
+        }
+        if hidden > 0 {
+            parts.push(format!("{hidden} hidden (Ctrl+H)"));
+        }
+        if parts.is_empty() && name > 0 && !query.text.is_empty() {
+            return Some(format!("No names match “{}”", query.text));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(format!("No matches · {}", parts.join(", ")))
+        }
+    }
+
+    pub(super) fn quick_filter(self: &Rc<Self>, index: usize) {
         let (kind, name, icon, _) = FILTERS[index];
         if kind == Kind::All {
             self.view.set_icon_name(self.sort.get().icon());
@@ -217,6 +338,7 @@ impl Browser {
         if self.kind.replace(kind) != kind {
             self.filter.changed(gtk::FilterChange::Different);
         }
+        self.refresh_chips();
         self.view.popdown();
         self.list.grab_focus();
     }
@@ -370,8 +492,8 @@ mod tests {
     fn automatic_order_and_explicit_sorting() {
         let a = item("file2.txt", 20, 1, "text/plain");
         let b = item("file10.jpg", 5, 2, "image/jpeg");
-        assert_eq!(Sort::default().compare(&a, &b, false), Ordering::Less);
-        assert_eq!(Sort::default().compare(&a, &b, true), Ordering::Greater);
+        assert_eq!(Sort::default().compare(&a, &b, false, ""), Ordering::Less);
+        assert_eq!(Sort::default().compare(&a, &b, true, ""), Ordering::Greater);
         for (key, order) in [
             (Key::Name, Ordering::Less),
             (Key::Size, Ordering::Greater),
@@ -382,9 +504,9 @@ mod tests {
                 key,
                 ..Default::default()
             };
-            assert_eq!(sort.compare(&a, &b, true), order);
+            assert_eq!(sort.compare(&a, &b, true, ""), order);
             sort.descending = true;
-            assert_eq!(sort.compare(&a, &b, false), order.reverse());
+            assert_eq!(sort.compare(&a, &b, false, ""), order.reverse());
         }
         b.set_file_type(gio::FileType::Directory);
         let mut sort = Sort {
@@ -392,9 +514,9 @@ mod tests {
             descending: true,
             mix_folders: false,
         };
-        assert_eq!(sort.compare(&a, &b, false), Ordering::Greater);
+        assert_eq!(sort.compare(&a, &b, false, ""), Ordering::Greater);
         sort.mix_folders = true;
-        assert_eq!(sort.compare(&a, &b, false), Ordering::Less);
+        assert_eq!(sort.compare(&a, &b, false, ""), Ordering::Less);
     }
 
     #[test]

@@ -40,7 +40,8 @@ To add **Grabbler** to your app menu without changing your default picker, run `
 | Space | Preview one selected file, or close the preview |
 | Ctrl+, | Open Settings in the current window |
 | Ctrl+Shift+S | Prepare a share copy or batch of copies |
-| Ctrl+F | Search names in this view |
+| Ctrl+F | Search names and structured filters (`ext:`, `size:`, `today`, `type:`) |
+| Alt+S | Toggle **Search subfolders** in the current directory |
 | Ctrl+Shift+F | Open Sort and filter |
 | Alt+1 / Alt+2 / Alt+3 / Alt+4 | Images / Recordings / Documents / Archives |
 | Alt+0 | Clear the quick filter |
@@ -64,9 +65,13 @@ Enter an absolute path, a path starting with `~/`, or a local URI such as `file:
 
 Back and Forward restore your search, keyboard focus, scroll position and selected files that still exist and match the current filters. Each window remembers up to 48 previous locations in memory. Closing it clears that history.
 
-## Sort and filter
+## Sort, search and filter
 
 ![Grabbler 0.4.1 showing quick filters and sorting on Wayland](docs/screenshots/filters.png)
+
+Press **Ctrl+F** to fuzzy-search names in the current view. Exact and prefix matches rank first, matched characters are highlighted, and the selected item stays stable as results stream in. Combine name search with structured filters such as `ext:png`, `ext:jpg,webp`, `size:<10MB`, `size:>500KB`, `today`, `yesterday`, `date:week`, `date:month`, or `type:image`. Active filters appear as removable chips below the toolbar, and when nothing matches Grabbler explains why items were excluded.
+
+Click **Search subfolders** (or press **Alt+S**) while browsing a folder to stream matches from nested directories. Stale searches cancel automatically as you edit the query, symlink loops are skipped, and network mounts are not traversed unless you explicitly start the search inside one.
 
 Open the menu next to Search with **Ctrl+Shift+F**. A quick filter narrows the current folder or Recent list. Choose **Recordings** for audio and video. You can still navigate folders and search by name. When an app requests specific file types, both filters apply. **Alt+0** clears only the quick filter.
 
@@ -176,12 +181,6 @@ Planned work is grouped by the problems it solves. Keep the common path fast, ke
 - [ ] Test Flatpak document grants with a real sandbox. Confirm that selected files, pasted clipboard images and prepared copies remain readable after closing the picker and that Save As grants the intended access.
 
 ### High priority · Find the right file faster
-
-#### Navigation and search
-
-- [ ] Add fuzzy matching with exact and prefix matches ranked first. Highlight matched characters and keep the selected result stable as more results arrive.
-- [ ] Support queries such as `ext:png`, `size:<10MB` and `today`. Show active filters as removable chips and explain why a result is excluded.
-- [ ] Offer an explicit **Search subfolders** action. Stream results, cancel stale searches, skip symlink loops and avoid traversing network mounts without an explicit request.
 
 #### Recent and downloads
 

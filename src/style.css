@@ -77,3 +77,10 @@
 .tray-btn { min-width: 24px; min-height: 24px; padding: 2px; opacity: .75; }
 .tray-btn:hover { opacity: 1; }
 .tray-fix { font-size: 12px; font-weight: 600; }
+.chips { min-height: 26px; }
+.chip { padding: 2px 9px; min-height: 24px; border-radius: 99px; font-size: 12px; background: alpha(@theme_selected_bg_color, .18); }
+.chip.action { background: alpha(@theme_fg_color, .08); }
+.square .chip { border-radius: 0; }
+.violet .chip { background: alpha(#9874ee, .24); }
+.teal .chip { background: alpha(#2abfa7, .22); }
+.violet .chip.action, .teal .chip.action { background: alpha(@theme_fg_color, .08); }
